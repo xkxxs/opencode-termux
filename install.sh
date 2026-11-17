@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.10.29.1"
+SCRIPT_VERSION="2026.11.17.1"
 # 本次安装选定的 DNS 模式: sdcard (默认) / proot (无存储权限)
 DNS_MODE_DEFAULT="sdcard"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
@@ -681,10 +681,15 @@ install_opencode() {
     fi
 
     mkdir -p "$OPENCODE_DIR"
-    # 重装/升级时保留上一版, 供 opencode --rollback 使用
+    # 重装/升级时保留上一版, 供 opencode --rollback 使用。
+    # 未打补丁的 .orig 也要一起存: 回滚后 proot DNS 降级跑的是 .orig,
+    # 只回滚二进制会让它停留在新版上 (回滚只回滚一半)。
     if [ -f "$REAL_BIN" ]; then
         cp -f "$REAL_BIN" "$REAL_BIN.last-good" 2>/dev/null || true
         chmod +x "$REAL_BIN.last-good" 2>/dev/null || true
+        if [ -f "$REAL_BIN.orig" ]; then
+            cp -f "$REAL_BIN.orig" "$REAL_BIN.orig.last-good" 2>/dev/null || true
+        fi
         if [ -f "$VERSION_FILE" ]; then
             cp -f "$VERSION_FILE" "$VERSION_FILE.last-good" 2>/dev/null || true
         fi
@@ -1336,6 +1341,18 @@ restore_last_good() {
     [ -f "$REAL_BIN.last-good" ] || return 1
     cp -f "$REAL_BIN.last-good" "$REAL_BIN" || return 1
     chmod +x "$REAL_BIN"
+    # 未打补丁的原件必须跟着回滚: proot DNS 降级跑的是 .orig,
+    # 不同步就会"二进制回到旧版、降级路径还在跑刚被回滚的新版"
+    if [ -f "$REAL_BIN.orig.last-good" ]; then
+        if cp -f "$REAL_BIN.orig.last-good" "$REAL_BIN.orig" 2>/dev/null; then
+            chmod +x "$REAL_BIN.orig" 2>/dev/null || true
+        else
+            echo "!! 还原 $REAL_BIN.orig 失败, proot DNS 模式可能仍在跑新版" >&2
+        fi
+    elif [ -f "$REAL_BIN.orig" ]; then
+        echo "!! 缺少 $REAL_BIN.orig.last-good, 无法同步未打补丁原件" >&2
+        echo "   proot DNS 模式可能仍在跑新版; 可执行 opencode update --force 重新下载" >&2
+    fi
     if [ -f "$VERSION_FILE.last-good" ]; then
         cp -f "$VERSION_FILE.last-good" "$VERSION_FILE"
     fi
@@ -1396,14 +1413,15 @@ do_update() {
         fi
     fi
 
-    # 保留这一版未打补丁的原件 (回滚 / 重新打补丁时用), 否则每次升级后
-    # opencode.orig 还停留在旧版本
-    cp -f "$TMP/opencode.orig" "$REAL_BIN.orig" 2>/dev/null || true
-
-    # 换入前保存上一版, 供 smoke gate 失败时回滚
+    # 换入前保存上一版, 供 smoke gate 失败时回滚。
+    # 注意顺序: 必须先备份旧 .orig, 再写新 .orig —— 否则 smoke 失败回滚后
+    # proot DNS 降级仍会跑那个已被判定为坏的新版 (只回滚一半)。
     if [ -f "$REAL_BIN" ]; then
         cp -f "$REAL_BIN" "$REAL_BIN.last-good" 2>/dev/null || true
         chmod +x "$REAL_BIN.last-good" 2>/dev/null || true
+        if [ -f "$REAL_BIN.orig" ]; then
+            cp -f "$REAL_BIN.orig" "$REAL_BIN.orig.last-good" 2>/dev/null || true
+        fi
         if [ -f "$VERSION_FILE" ]; then
             cp -f "$VERSION_FILE" "$VERSION_FILE.last-good" 2>/dev/null || true
         fi
@@ -1411,6 +1429,10 @@ do_update() {
             cp -f "$MODE_FILE" "$MODE_FILE.last-good" 2>/dev/null || true
         fi
     fi
+
+    # 旧版已备份, 这里才覆盖 .orig (自愈 / 重新打补丁 / proot 降级都用它)
+    cp -f "$TMP/opencode.orig" "$REAL_BIN.orig" 2>/dev/null || true
+    chmod +x "$REAL_BIN.orig" 2>/dev/null || true
 
     mv -f "$NEW_BIN" "$REAL_BIN" || return 1
     chmod +x "$REAL_BIN"

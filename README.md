@@ -125,8 +125,10 @@ bash <(curl -fsSL …/install.sh) --uninstall  # 卸载
 完全关闭用 `OPENCODE_NO_AUTO_UPDATE=1 opencode`。
 
 每次更新前会把当前版本保留为 `opencode.last-good`（连同 `.version.last-good` /
-`.mode.last-good`）；换入后自动跑 `--version` 和 `run --help` 两道离线检查，
+`.mode.last-good` / `opencode.orig.last-good`）；换入后自动跑 `--version` 和 `run --help` 两道离线检查，
 任一失败就回滚，不会留下“装好了但跑不起来”的版本。手动回滚：`opencode --rollback`。
+回滚时未打补丁的 `opencode.orig` 会一起还原，所以 proot DNS 降级路径也不会跑回被回滚掉的新版。
+同一时间只保留 **一份** 上一版（N-1），每次更新覆盖，不会越攒越多。
 
 ### 存储权限不可用时（DNS 自动降级）
 

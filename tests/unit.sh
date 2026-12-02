@@ -231,6 +231,31 @@ printf '%s' "$out" | grep -q 'Setting up resolv-conf' && printf '%s' "$out" | gr
     && ok "repair_dpkg: 补配置并把 dpkg 的输出转述出来" || bad "repair_dpkg 输出: $out"
 unset -f dpkg
 
+# ---------- proot 绑定参数 (proot_bind_run / proot_bind_exec 共用) ----------
+mkdir -p "$PREFIX/lib/musl" "$PREFIX/etc"
+: >"$PREFIX/lib/musl/libstdc++.so.6"; : >"$PREFIX/lib/musl/libgcc_s.so.1"
+proot_bind_opts; OPTS="$(printf '%s ' "${PROOT_OPTS[@]}")"
+has() { case " $OPTS" in *" $1 "*) return 0 ;; esac; return 1; }
+has "-b ${PREFIX}/lib/ld-musl-aarch64.so.1:/lib/ld-musl-aarch64.so.1" && has "-b ${PREFIX}/lib/musl/libstdc++.so.6:/usr/lib/libstdc++.so.6" \
+    && has "-b ${PREFIX}/lib/musl/libgcc_s.so.1:/usr/lib/libgcc_s.so.1" && ok "proot_bind_opts: loader 与两个运行库的绑定齐全" || bad "proot_bind_opts: $OPTS"
+if kernel_needs_proot; then
+    has "-k 5.10.0" && has "-b ${BIN_DIR}/.fake-osrelease:/proc/sys/kernel/osrelease" \
+        && ok "proot_bind_opts: 内核 >= 5.11 时带上 -k 5.10.0 与假 osrelease" || bad "proot_bind_opts -k: $OPTS"
+else
+    has "-k 5.10.0" && bad "proot_bind_opts: 内核 < 5.11 不该带 -k" || ok "proot_bind_opts: 内核 < 5.11 不带 -k"
+fi
+printf 'nameserver 1.1.1.1\n' >"$PREFIX/etc/resolv.conf"
+proot_bind_opts; OPTS="$(printf '%s ' "${PROOT_OPTS[@]}")"
+has "-b ${PREFIX}/etc/resolv.conf:/etc/resolv.conf" && ok "proot_bind_opts: 有 resolv.conf 时绑定它" || bad "proot_bind_opts resolv: $OPTS"
+rm -f "$PREFIX/etc/resolv.conf"
+proot_bind_opts; OPTS="$(printf '%s ' "${PROOT_OPTS[@]}")"
+has "resolv.conf" && bad "proot_bind_opts: 没有 resolv.conf 时不该绑定" || ok "proot_bind_opts: 没有 resolv.conf 时不绑定"
+for f in proot_bind_run proot_bind_exec proot_bind_opts kernel_needs_proot fake_osrelease; do
+    command -v "$f" >/dev/null && ok "wrapper 仍有 $f" || bad "wrapper 缺少 $f"
+done
+command -v proot_run >/dev/null && bad "没人调用的 proot_run 应已删除" || ok "没人调用的 proot_run 已删除"
+command -v install_glibc_patchelf >/dev/null && bad "glibc patchelf 分支应已删除" || ok "glibc patchelf 分支已删除"
+
 # ---------- 被 source 时不安装 ----------
 # 这两个脚本能走到这里, 说明 source 它们没有触发安装/启动 (否则早就在这里失败了)
 ok "install.sh 与 wrapper 被 source 时只加载函数"

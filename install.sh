@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.03.3"
+SCRIPT_VERSION="2026.12.03.4"
 # 本次安装选定的 DNS 模式: sdcard (默认) / proot (无存储权限)
 DNS_MODE_DEFAULT="sdcard"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
@@ -97,24 +97,9 @@ fake_osrelease() {
     printf '%s' "$f"
 }
 
-# $1=二进制, 其余=参数: 统一走 proot (-k 5.10.0 + 伪 osrelease + 必要时绑 resolv.conf)
-proot_run() {
-    local bin="$1"; shift
-    local opts=(-k 5.10.0)
-    local fake
-    fake="$(fake_osrelease)"
-    if [ -n "$fake" ] && [ -f "$fake" ]; then
-        opts+=(-b "$fake:/proc/sys/kernel/osrelease")
-    fi
-    if [ -f "${PREFIX}/etc/resolv.conf" ]; then
-        opts+=(-b "${PREFIX}/etc/resolv.conf:/etc/resolv.conf")
-    fi
-    proot "${opts[@]}" env -u LD_PRELOAD "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" "$bin" "$@"
-}
-
 # 不用 patchelf 的备选方案: 二进制保持原样, 由 proot 把 musl 运行库绑定
-# 到二进制原本要找的标准路径上。用来绕开 patchelf 0.19.2 把大二进制改坏
-# 的问题 (见 install_opencode 里的说明)。
+# 到二进制原本要找的标准路径上。只在原生直跑验证失败时兜底
+# (那时的问题多半是 patchelf 把这个大二进制改坏了, 见 patch_and_verify)。
 proot_bind_run() {
     local bin="$1"; shift
     local opts=() fake=""
@@ -155,19 +140,15 @@ ensure_musl_loader() {
     [ -f "$src" ] || { warn "找不到 musl loader: $src"; return 1; }
     mkdir -p "$OPENCODE_DIR"
 
-    # 系统 loader 升级后自动重建私有副本
-    if [ -f "$MUSL_LOADER" ] && \
-       [ "$(sha256sum "$MUSL_LOADER" 2>/dev/null | cut -d' ' -f1)" != "$(sha256sum "$src" | cut -d' ' -f1)" ]; then
-        rm -f "$MUSL_LOADER"
-    fi
-    if [ ! -f "$MUSL_LOADER" ]; then
-        cp -f "$src" "$MUSL_LOADER" || return 1
-        chmod 755 "$MUSL_LOADER"
-        off=$(grep -aboF '/etc/resolv.conf' "$MUSL_LOADER" | head -1 | cut -d: -f1)
-        [ -n "$off" ] || { rm -f "$MUSL_LOADER"; warn "loader 里找不到 /etc/resolv.conf 字符串"; return 1; }
-        printf '%s\0' "$RESOLV_SHIM" | dd of="$MUSL_LOADER" bs=1 seek="$off" conv=notrunc 2>/dev/null || return 1
-        grep -qaF "$RESOLV_SHIM" "$MUSL_LOADER" || { rm -f "$MUSL_LOADER"; return 1; }
-    fi
+    # 每次安装都从系统 loader 重建私有副本: 系统的 musl 可能被重装成新版本, 旧副本会跟着过期
+    # (重建只是拷 700KB 再改一处字符串, 不值得为此记版本号)。
+    rm -f "$MUSL_LOADER"
+    cp -f "$src" "$MUSL_LOADER" || return 1
+    chmod 755 "$MUSL_LOADER"
+    off=$(grep -aboF '/etc/resolv.conf' "$MUSL_LOADER" | head -1 | cut -d: -f1)
+    [ -n "$off" ] || { rm -f "$MUSL_LOADER"; warn "loader 里找不到 /etc/resolv.conf 字符串"; return 1; }
+    printf '%s\0' "$RESOLV_SHIM" | dd of="$MUSL_LOADER" bs=1 seek="$off" conv=notrunc 2>/dev/null || return 1
+    grep -qaF "$RESOLV_SHIM" "$MUSL_LOADER" || { rm -f "$MUSL_LOADER"; return 1; }
     sync_resolv_shim || warn "写不进 $RESOLV_SHIM (存储权限?), DNS 可能不可用"
     return 0
 }
@@ -1317,69 +1298,47 @@ fake_osrelease() {
     printf '%s' "$f"
 }
 
-# $1=二进制, 其余=参数: proot -k 5.10.0 (+ 伪 osrelease, + resolv.conf 存在时绑定)
-proot_run() {
-    local bin="$1"; shift
-    local opts=(-k 5.10.0)
-    local fake
-    fake="$(fake_osrelease)"
-    if [ -n "$fake" ] && [ -f "$fake" ]; then
-        opts+=(-b "$fake:/proc/sys/kernel/osrelease")
+# proot 绑定运行库所需的参数, 结果放进全局数组 PROOT_OPTS (下面两个函数共用):
+#   -b <库>:<标准路径>   把 musl loader / 运行库绑到二进制原本要找的路径上
+#   -b resolv.conf      把 $PREFIX/etc/resolv.conf 绑成 /etc/resolv.conf ——
+#                       proot DNS 模式的解析全靠它 (未打补丁的 .orig 读的是这个路径)
+#   -k 5.10.0 + 假 osrelease   见 kernel_needs_proot
+proot_bind_opts() {
+    PROOT_OPTS=()
+    if kernel_needs_proot; then
+        PROOT_OPTS+=(-k 5.10.0)
+        local fake
+        fake="$(fake_osrelease)"
+        if [ -n "$fake" ] && [ -f "$fake" ]; then
+            PROOT_OPTS+=(-b "$fake:/proc/sys/kernel/osrelease")
+        fi
+    fi
+    PROOT_OPTS+=(-b "${INTERP}:/lib/ld-musl-aarch64.so.1")
+    if [ -f "${RPATH}/libstdc++.so.6" ]; then
+        PROOT_OPTS+=(-b "${RPATH}/libstdc++.so.6:/usr/lib/libstdc++.so.6")
+    fi
+    if [ -f "${RPATH}/libgcc_s.so.1" ]; then
+        PROOT_OPTS+=(-b "${RPATH}/libgcc_s.so.1:/usr/lib/libgcc_s.so.1")
     fi
     if [ -f "${PREFIX}/etc/resolv.conf" ]; then
-        opts+=(-b "${PREFIX}/etc/resolv.conf:/etc/resolv.conf")
+        PROOT_OPTS+=(-b "${PREFIX}/etc/resolv.conf:/etc/resolv.conf")
     fi
-    proot "${opts[@]}" env -u LD_PRELOAD "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" "$bin" "$@"
 }
 
-# 不用 patchelf 的备选方案 (对应 install.sh 的 proot-bind 模式):
-# 二进制保持官方原样, 由 proot 把 musl 运行库绑到它原本要找的标准路径。
+# $1=二进制, 其余=参数: 经 proot 绑定运行库运行 (等它结束, 返回它的退出码)。
+# 用于: proot-bind 运行模式、打补丁失败时的验证、native 启动失败后的兜底。
 proot_bind_run() {
     local bin="$1"; shift
-    local opts=() fake=""
-    if kernel_needs_proot; then
-        opts+=(-k 5.10.0)
-        fake="$(fake_osrelease)"
-        if [ -n "$fake" ] && [ -f "$fake" ]; then
-            opts+=(-b "$fake:/proc/sys/kernel/osrelease")
-        fi
-    fi
-    opts+=(-b "${INTERP}:/lib/ld-musl-aarch64.so.1")
-    if [ -f "${RPATH}/libstdc++.so.6" ]; then
-        opts+=(-b "${RPATH}/libstdc++.so.6:/usr/lib/libstdc++.so.6")
-    fi
-    if [ -f "${RPATH}/libgcc_s.so.1" ]; then
-        opts+=(-b "${RPATH}/libgcc_s.so.1:/usr/lib/libgcc_s.so.1")
-    fi
-    if [ -f "${PREFIX}/etc/resolv.conf" ]; then
-        opts+=(-b "${PREFIX}/etc/resolv.conf:/etc/resolv.conf")
-    fi
-    proot "${opts[@]}" env -u LD_PRELOAD "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" "$bin" "$@"
+    proot_bind_opts
+    proot "${PROOT_OPTS[@]}" env -u LD_PRELOAD "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" "$bin" "$@"
 }
 
-# 直接 exec 版 (供启动路径使用): 与 proot_bind_run 相同的绑定,
-# 额外用于 DNS 降级模式下的未打补丁二进制。
+# 同一套绑定, 但替换当前进程 (启动路径用): proot-bind 运行模式, 或
+# DNS 降级模式下运行未打补丁的 .orig。
 proot_bind_exec() {
     local bin="$1"; shift
-    local opts=() fake=""
-    if kernel_needs_proot; then
-        opts+=(-k 5.10.0)
-        fake="$(fake_osrelease)"
-        if [ -n "$fake" ] && [ -f "$fake" ]; then
-            opts+=(-b "$fake:/proc/sys/kernel/osrelease")
-        fi
-    fi
-    opts+=(-b "${INTERP}:/lib/ld-musl-aarch64.so.1")
-    if [ -f "${RPATH}/libstdc++.so.6" ]; then
-        opts+=(-b "${RPATH}/libstdc++.so.6:/usr/lib/libstdc++.so.6")
-    fi
-    if [ -f "${RPATH}/libgcc_s.so.1" ]; then
-        opts+=(-b "${RPATH}/libgcc_s.so.1:/usr/lib/libgcc_s.so.1")
-    fi
-    if [ -f "${PREFIX}/etc/resolv.conf" ]; then
-        opts+=(-b "${PREFIX}/etc/resolv.conf:/etc/resolv.conf")
-    fi
-    exec proot "${opts[@]}" env -u LD_PRELOAD \
+    proot_bind_opts
+    exec proot "${PROOT_OPTS[@]}" env -u LD_PRELOAD \
         "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" "$bin" "$@"
 }
 
@@ -1524,26 +1483,13 @@ run_installer_from_remote() {
     return "$rc"
 }
 
-GLIBC_PATCHELF="$PREFIX/glibc/bin/patchelf"
-
-# 确保 glibc 版 patchelf (0.19.1) 可用 —— 0.19.2 会把该二进制改坏。
-# 首次安装会下载约 33MB、占用约 214MB 磁盘。
-install_glibc_patchelf() {
-    if command -v grun >/dev/null 2>&1 && [ -x "$GLIBC_PATCHELF" ]; then
-        return 0
-    fi
-    echo "==> 安装 glibc 版 patchelf (0.19.1, 能正确处理该二进制)…" >&2
-    echo "    (需下载约 33MB、占用约 214MB 磁盘, 首次会慢一些)" >&2
-    pkg install -y patchelf-glibc glibc glibc-runner gcc-libs-glibc >/dev/null 2>&1 || true
-    command -v grun >/dev/null 2>&1 && [ -x "$GLIBC_PATCHELF" ]
-}
-
-# 打补丁 + 验证。$1=二进制 $2=未打补丁的原始副本 $3=bionic|glibc
+# 打补丁 + 验证。$1=二进制 $2=未打补丁的原始副本
 # 每次都从原始副本重新打, 避免上一次的产物残留。
+# (历史: 曾以为 bionic 的 patchelf 0.19.2 处理不了这个二进制, 加过一条"改装 glibc 版
+#   patchelf (约 214MB)"的分支。后来查明真因是 --set-rpath, 去掉 rpath 后 bionic 版一直正常,
+#   那条分支已于 2026.12 删除; 打补丁失败时直接退到 proot 绑定模式。)
 patch_and_verify() {
-    local bin="$1" orig="$2" kind="$3"
-    local -a PE=(patchelf)
-    [ "$kind" = "glibc" ] && PE=(grun "$GLIBC_PATCHELF")
+    local bin="$1" orig="$2"
 
     cp -f "$orig" "$bin" || return 1
     # 只打 interpreter。**不要加 --set-rpath**: patchelf 0.19.2 在加 rpath 时
@@ -1552,7 +1498,7 @@ patch_and_verify() {
     ensure_musl_loader 2>/dev/null || true
     local interp="$MUSL_LOADER"
     [ -f "$interp" ] || interp="$INTERP"
-    "${PE[@]}" --set-interpreter "$interp" "$bin" 2>/dev/null || return 1
+    patchelf --set-interpreter "$interp" "$bin" 2>/dev/null || return 1
 
     # 验证 = 原生直跑(不经 proot), 这才代表真正可用
     env -u LD_PRELOAD "LD_LIBRARY_PATH=$MUSL_LIBS" \
@@ -1638,15 +1584,12 @@ do_update() {
     cp "$NEW_BIN" "$TMP/opencode.orig" || return 1
 
     # 打补丁必须验证: patchelf 退出码 0 不代表产物可运行。
-    # 现在只打 interpreter (rpath 会让 0.19.2 产出 SIGSEGV 的坏文件),
-    # 运行库由 LD_LIBRARY_PATH 提供, 因此 bionic patchelf 即可胜任。
-    # glibc 分支保留作最后手段。
+    # 只打 interpreter (加 rpath 会让 patchelf 0.19.2 产出 SIGSEGV 的坏文件),
+    # 运行库由 LD_LIBRARY_PATH 提供。原生直跑不行时退到 proot 绑定运行库模式。
     local mode=native
     echo "==> 打补丁: interpreter (运行库走 LD_LIBRARY_PATH) …"
-    if patch_and_verify "$NEW_BIN" "$TMP/opencode.orig" bionic; then
-        echo "==> 补丁验证通过 (bionic patchelf, 原生直跑 OK)"
-    elif install_glibc_patchelf && patch_and_verify "$NEW_BIN" "$TMP/opencode.orig" glibc; then
-        echo "==> 补丁验证通过 (glibc 版 patchelf $(grun "$GLIBC_PATCHELF" --version 2>/dev/null | head -1))"
+    if patch_and_verify "$NEW_BIN" "$TMP/opencode.orig"; then
+        echo "==> 补丁验证通过 (原生直跑 OK)"
     else
         echo "!! 补丁后的二进制无法原生运行" >&2
         echo "==> 改用 proot 绑定运行库模式…" >&2

@@ -90,6 +90,29 @@ t "sdcard 模式下再更新 (应清掉那份副本)" opencode update --force
     && ok "回到 sdcard 模式: opencode.orig.last-good 被清掉" || bad "sdcard 模式下副本仍在"
 [ "$(ver)" = "$LATEST" ] && ok "结束时仍是 $LATEST" || bad "结束时版本: $(ver)"
 
+# 5) proot 路径 (装了 proot 才测): DNS 降级模式运行未打补丁的 .orig; proot-bind 运行模式。
+#    两条都慢 (ptrace), 只验"能启动 + 能联网"
+if command -v proot >/dev/null 2>&1; then
+    t "proot DNS 模式能启动" env OPENCODE_DNS_MODE=proot OPENCODE_NO_AUTO_UPDATE=1 timeout 180 opencode --version
+    t "proot DNS 模式能联网" bash -c '
+        [ "$(OPENCODE_DNS_MODE=proot timeout 240 opencode models 2>/dev/null | wc -l)" -ge 3 ]
+    '
+    cp "$OPENCODE_DIR/.mode" "$OPENCODE_DIR/.mode.test-bak" 2>/dev/null
+    echo proot-bind >"$OPENCODE_DIR/.mode"
+    t "proot-bind 运行模式能启动" env OPENCODE_NO_AUTO_UPDATE=1 timeout 180 opencode --version
+    t "proot-bind 运行模式能联网" bash -c '
+        [ "$(timeout 240 opencode models 2>/dev/null | wc -l)" -ge 3 ]
+    '
+    if [ -f "$OPENCODE_DIR/.mode.test-bak" ]; then
+        mv -f "$OPENCODE_DIR/.mode.test-bak" "$OPENCODE_DIR/.mode"
+    else
+        echo native >"$OPENCODE_DIR/.mode"
+    fi
+    [ "$(mode)" = native ] && ok "运行模式已恢复 native" || bad "运行模式未恢复: $(mode)"
+else
+    echo "# (未安装 proot, 跳过 proot 路径)"
+fi
+
 echo "1..$N"
 [ "$FAILED" = 0 ] && echo "# all passed" || echo "# FAILED: $FAILED"
 [ "$FAILED" = 0 ]

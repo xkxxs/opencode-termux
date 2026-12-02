@@ -39,7 +39,7 @@ Termux 两个都不满足,会给你装** glibc 版 **,直接跑不起来。本�
 
 现在两步就够了:
 
-1. **不打 rpath。** `patchelf --set-rpath` 配 musl 在 Android 上会让这个 206MB 的
+1. **不打 rpath。** `patchelf --set-rpath` 配 musl 在 Android 上会让这个 265MB 的
    Bun 二进制一跑就 SIGSEGV(exit 139)。运行库改用 `LD_LIBRARY_PATH` 提供。
 2. **私有 loader + 短路径。** musl 把 `/etc/resolv.conf` 编译死在 loader 里,而
    Android 的 `/etc` 是只读的 `/system/etc`。无 root 又不能监听 53 端口。
@@ -49,6 +49,13 @@ Termux 两个都不满足,会给你装** glibc 版 **,直接跑不起来。本�
 
 所以需要**共享存储权限**(安装脚本会自动请求)。proot 代码只作为极端情况的兜底保留,
 正常路径完全不会用到。
+
+> ⚠️ **这个设计的代价**:`/sdcard/.oc-resolv` 在共享存储上,任何拿到了"所有文件访问权限"的
+> 应用都能改写它,从而把 opencode 的域名解析引到别处。只是普通"照片/媒体"权限的应用碰不到它。
+> wrapper 每次启动都会用 `$PREFIX/etc/resolv.conf` 覆盖一遍,所以被改写只会影响那一次启动;
+> 而 opencode 与各家 API 之间走的是 HTTPS,被引到假服务器也会因证书不符而失败。
+> 有 root 的设备走 dns53 (127.0.0.1:53),不经过这个文件。介意的话可以不授予存储权限,
+> 让它走 proot 模式(慢一些,但不依赖 `/sdcard`)。
 
 ## 下载校验
 

@@ -113,6 +113,14 @@ else
     echo "# (未安装 proot, 跳过 proot 路径)"
 fi
 
+# 6) --standalone 可以安全地加在任何子命令前 (以前靠一张写死的排除表绕开, 上游加子命令就会坏)
+t "OPENCODE_STANDALONE=1 + 子命令 api 能正常运行" bash -c '
+    OPENCODE_STANDALONE=1 OPENCODE_NO_AUTO_UPDATE=1 timeout 90 opencode api GET /config 2>/dev/null | grep -qi "<!doctype html>"
+'
+t "OPENCODE_STANDALONE=1 + 子命令 models 能正常运行" bash -c '
+    [ "$(OPENCODE_STANDALONE=1 timeout 90 opencode models 2>/dev/null | wc -l)" -ge 3 ]
+'
+
 echo "1..$N"
 [ "$FAILED" = 0 ] && echo "# all passed" || echo "# FAILED: $FAILED"
 [ "$FAILED" = 0 ]

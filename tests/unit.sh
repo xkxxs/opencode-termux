@@ -256,6 +256,34 @@ done
 command -v proot_run >/dev/null && bad "没人调用的 proot_run 应已删除" || ok "没人调用的 proot_run 已删除"
 command -v install_glibc_patchelf >/dev/null && bad "glibc patchelf 分支应已删除" || ok "glibc patchelf 分支已删除"
 
+# ---------- dns53.js: 畸形报文不能让转发器退出 ----------
+# 它平时以 root 绑 127.0.0.1:53; 这里用 DNS53_PORT 绑一个高位口来测, 不需要 root
+if command -v node >/dev/null 2>&1; then
+    D53="$SB/dns53t"; mkdir -p "$D53"; P=$((20000 + RANDOM % 20000))
+    DNS53_DIR="$D53" DNS53_PORT="$P" node "$ROOT/dns53/dns53.js" & D53PID=$!
+    for i in $(seq 1 50); do grep -q listening "$D53/logs/dns53.log" 2>/dev/null && break; sleep 0.1; done
+    grep -q "listening on 127.0.0.1:$P" "$D53/logs/dns53.log" 2>/dev/null && ok "dns53.js 能在指定端口启动" || bad "dns53.js 没能启动"
+    out="$(DNS53_PORT="$P" timeout 10 node -e '
+        const dgram = require("dgram"); const s = dgram.createSocket("udp4"); const port = +process.env.DNS53_PORT;
+        const bad = [Buffer.alloc(0), Buffer.alloc(1), Buffer.from("garbage!!"), Buffer.alloc(11)];
+        const q = Buffer.concat([Buffer.from([0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]),
+                                 Buffer.from([3, 100, 111, 109]), Buffer.from([0]), Buffer.from([0, 28, 0, 1])]);   // com. AAAA IN
+        const t = setTimeout(() => { console.log("NO-REPLY"); s.close(); }, 6000);
+        for (const b of bad) s.send(b, port, "127.0.0.1");
+        s.send(q, port, "127.0.0.1");   // 合法的 AAAA 查询: 默认屏蔽, 直接应答, 不需要联网
+        s.on("message", (m) => { if (m.length >= 12 && m[0] === 0x12 && (m[2] & 0x80)) { console.log("REPLIED"); clearTimeout(t); s.close(); } });
+    ' 2>&1)"
+    printf '%s' "$out" | grep -q REPLIED && ok "dns53.js 吃了 4 个畸形报文后仍能应答" || bad "dns53.js 畸形报文后没有应答 ($out)"
+    kill -0 "$D53PID" 2>/dev/null && ok "dns53.js 进程还活着" || bad "dns53.js 进程已退出"
+    kill "$D53PID" 2>/dev/null; wait "$D53PID" 2>/dev/null
+else
+    echo "# (没有 node, 跳过 dns53.js 用例)"
+fi
+grep -q 'api.deepseek' "$ROOT/dns53/dns-bootstrap.js" \
+    && bad "dns-bootstrap 仍在探测 AI 服务的域名" || ok "dns-bootstrap 不再探测 AI 服务的域名"
+node --check "$ROOT/dns53/dns53.js" 2>/dev/null && node --check "$ROOT/dns53/dns-bootstrap.js" 2>/dev/null \
+    && ok "dns53 的 js 语法正确" || bad "dns53 的 js 语法错误"
+
 # ---------- 被 source 时不安装 ----------
 # 这两个脚本能走到这里, 说明 source 它们没有触发安装/启动 (否则早就在这里失败了)
 ok "install.sh 与 wrapper 被 source 时只加载函数"

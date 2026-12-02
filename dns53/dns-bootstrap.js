@@ -15,8 +15,10 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const PUBLIC_DNS = ['223.5.5.5', '119.29.29.29', '114.114.114.114', '2400:3200::1', '2402:4e00::'];
-// 测速用域名: 主测 API 域名; 若主域名本身被网络过滤, 回退测国内域名判断网络是否可用
-const PROBE_DOMAINS = ['api.deepseek.com', 'www.baidu.com'];
+// 测速用域名: 只用来判断"这个 DNS 能不能正常解析", 所以选谁都不影响结果。
+// 故意不选任何 AI 服务的域名 —— 每次启动都会向手机 DNS 和 4 个公共 DNS 各查一遍,
+// 用哪家模型不需要告诉这些解析器。两个域名分属不同公司, 一个被拦不影响判断。
+const PROBE_DOMAINS = ['www.qq.com', 'www.taobao.com'];
 const TIMEOUT_MS = 2500;
 const RESOLV = process.env.DNS_RESOLV_CONF ||
   `${process.env.PREFIX || '/data/data/com.termux/files/usr'}/etc/resolv.conf`;

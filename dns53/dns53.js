@@ -280,6 +280,10 @@ function netdFallback(msg, rinfo, qtype, onDone, qid) {
 const server = dgram.createSocket('udp4');
 
 server.on('message', (msg, rinfo) => {
+  // 长度不足的报文 (别的程序误发、端口扫描): 直接丢弃。下面的 readUInt16BE 遇到不足 2 字节的
+  // Buffer 会抛异常, 而这个进程以 root 常驻, 不能因为一个畸形包就退出 (退出后心跳过期,
+  // wrapper 要等 90 秒才会回退)。
+  if (msg.length < 12) return;
   const qtype = queryType(msg);
   const qid = msg.readUInt16BE(0).toString(16);
   const qhost = queryName(msg) || '?';
@@ -366,18 +370,21 @@ server.on('message', (msg, rinfo) => {
   tryNext();
 });
 
+// 监听端口: 53 是特权端口, 所以需要 root。DNS53_PORT 只供测试用 (无 root 时绑一个高位口)。
+const PORT = Number(process.env.DNS53_PORT) || 53;
+
 server.on('error', (e) => {
   log(`server error: ${e.message}`);
   if (process.stderr.isTTY) console.error(`dns53 server error: ${e.message}`);
   // 端口被占等致命错误: 占着没意义, 直接退出 (避免僵尸进程)
   process.exit(1);
 });
-server.bind(53, '127.0.0.1', () => {
+server.bind(PORT, '127.0.0.1', () => {
   refreshDns();
   beat();
   setInterval(beat, 20000);
-  log('dns53 listening on 127.0.0.1:53');
-  if (process.stdout.isTTY) console.log('dns53 listening on 127.0.0.1:53');
+  log(`dns53 listening on 127.0.0.1:${PORT}`);
+  if (process.stdout.isTTY) console.log(`dns53 listening on 127.0.0.1:${PORT}`);
   setInterval(refreshDns, 60000);
 });
 

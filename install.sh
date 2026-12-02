@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.03.4"
+SCRIPT_VERSION="2026.12.03.5"
 # 本次安装选定的 DNS 模式: sdcard (默认) / proot (无存储权限)
 DNS_MODE_DEFAULT="sdcard"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
@@ -155,7 +155,7 @@ ensure_musl_loader() {
 
 # ---------- patchelf 补丁 ----------
 # 只改 interpreter, 绝对不要 --set-rpath:
-#   rpath + musl + Android 的组合会让这个 206MB 的 Bun 二进制一跑就 SIGSEGV
+#   rpath + musl + Android 的组合会让这个 265MB 的 Bun 二进制一跑就 SIGSEGV
 #   (exit 139; patchelf 0.19.2 / 0.19.1 都一样)。运行库改由 wrapper 用
 #   LD_LIBRARY_PATH=$RPATH 提供。
 # $1=二进制 $2=未打补丁的原始副本
@@ -403,7 +403,8 @@ fix_mirror() {
         return
     fi
 
-    local backup="$sources_file.bak.$(date +%s)"
+    # 备份用固定文件名: 每次切换都覆盖同一份, 不会越攒越多 (以前带时间戳, 装一次多一个)
+    local backup="$sources_file.opencode-termux.bak"
     cp "$sources_file" "$backup"
     warn "切换源: $(grep -oE 'https://[^ ]+' "$sources_file" | head -1) → $best_name"
     {
@@ -769,7 +770,7 @@ install_opencode() {
     # 单引号版本会在函数返回时才求值, 而 RETURN trap 会泄漏到调用方
     # (调用方返回时再次触发), 那时 $work 已出作用域 → set -u 报 unbound variable。
     trap "rm -rf '$work'" RETURN
-    info "下载 $NPM_PKG v$version (约 96MB 包 / 206MB 二进制)…"
+    info "下载 $NPM_PKG v$version (约 130MB 包 / 265MB 二进制)…"
     if ! download_tgz "$version" "$work/cli.tgz"; then
         # API 有时先于 npm 发布版本号 (例如 2.1.2 尚未上传), 此时保留现有版本
         if [ -x "$REAL_BIN" ] && [ -n "$installed" ]; then
@@ -1562,7 +1563,7 @@ restore_last_good() {
 # 下载 → 解压 → 打补丁 → 验证 → 原子换入。失败返回 1 (保留旧二进制)。
 do_update() {
     local VERSION="$1"
-    echo "==> 下载 $NPM_PKG v$VERSION (约 96MB 包 / 206MB 二进制) …"
+    echo "==> 下载 $NPM_PKG v$VERSION (约 130MB 包 / 265MB 二进制) …"
     local TMP
     TMP="$(mktemp -d "${TMPDIR:-$HOME}/.opencode-update.XXXXXX")" || return 1
     # 同上: 双引号立即展开路径, 避免 RETURN trap 泄漏到调用方后 $TMP 未绑定
@@ -1770,17 +1771,13 @@ case "${1:-}" in
         if [ "${OPENCODE_STANDALONE:-unset}" = "unset" ] && [ "$RUN_MODE" != "native" ]; then
             OPENCODE_STANDALONE=1
         fi
-        # 注意: 部分子命令不接受 --standalone (如 `opencode api GET ...` 会报
-        # "Unrecognized flag"), 所以只在没有子命令时附加
-        case "${1:-}" in
-            api|serve|update|upgrade|auth|models|session|export|import|install|uninstall|acp|mcp|plugin|stats|web|github) : ;;
-            *)
-                if [ "${OPENCODE_STANDALONE:-0}" = "1" ] \
-                   && ! printf '%s\n' "$@" | grep -qx -- '--standalone'; then
-                    set -- --standalone "$@"
-                fi
-                ;;
-        esac
+        # 所有子命令都接受 --standalone (2.4.3 实测)。旧版的 api 等子命令会报
+        # "Unrecognized flag", 那时靠一张写死的排除表绕开 —— 上游每加一个子命令就得跟着改,
+        # 表外的新子命令又会直接报错, 所以删掉了。
+        if [ "${OPENCODE_STANDALONE:-0}" = "1" ] \
+           && ! printf '%s\n' "$@" | grep -qx -- '--standalone'; then
+            set -- --standalone "$@"
+        fi
         if [ "$RUN_MODE" = "proot-dns" ]; then
             # 无存储权限: 未打补丁的 .orig + proot 把 $PREFIX/etc/resolv.conf
             # 绑到 /etc/resolv.conf, 完全不碰 /sdcard。

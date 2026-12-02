@@ -9,7 +9,21 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SB="$(mktemp -d "${TMPDIR:-/tmp}/oc-unit.XXXXXX")"
-trap 'rm -rf "$SB"' EXIT
+HTTP_PID=""
+trap 'rm -rf "$SB"; [ -z "$HTTP_PID" ] || kill "$HTTP_PID" 2>/dev/null' EXIT
+# 假的"镜像": 用 node 起一个本地 HTTP 服务, 把沙箱目录当网站根。不能用 file:// ——
+# CI 上新版 Ubuntu 的 curl 禁用了 file 协议 (Termux 的 curl 支持, 所以本机测不出来)
+PORT=$((20000 + RANDOM % 20000))
+node -e '
+const http = require("http"), fs = require("fs"), path = require("path");
+const root = process.argv[1], port = +process.argv[2];
+http.createServer((q, s) => {
+    const p = path.join(root, decodeURIComponent(q.url.split("?")[0]));
+    if (!p.startsWith(root)) { s.writeHead(403); return s.end(); }
+    fs.readFile(p, (e, d) => { if (e) { s.writeHead(404); return s.end("not found"); } s.end(d); });
+}).listen(port, "127.0.0.1");
+' "$SB" "$PORT" & HTTP_PID=$!
+for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.1; done
 # wrapper 会导出 SSL_CERT_FILE=$PREFIX/etc/tls/cert.pem; 沙箱里没有这个文件, 会让 curl 的
 # HTTPS 请求全部失败, 所以先记下真实的那份, 加载完 wrapper 后指回去
 REAL_CERT="${PREFIX:-/usr}/etc/tls/cert.pem"
@@ -90,12 +104,12 @@ else
 fi
 
 # ---------- OpenCode 包下载: 校验通过 / 被改拒绝 ----------
-# 用本地 file:// 当镜像, 免得每个用例都下 96MB
+# 用本地 HTTP 服务当镜像 (见开头的 node), 免得每个用例都下 130MB
 mkdir -p "$SB/mir" && tar czf "$SB/mir/cli.tgz" -C "$SB" h.txt
 curl_ok() {   # 假的 npm_dist_meta: $2 = 声称的 integrity
-    printf 'file://%s\t%s\n' "$SB/mir/cli.tgz" "$2"
+    printf 'http://127.0.0.1:%s/mir/cli.tgz\t%s\n' "$PORT" "$2"
 }
-curl_urls() { echo "file://$SB/mir/cli.tgz"; }
+curl_urls() { echo "http://127.0.0.1:$PORT/mir/cli.tgz"; }
 npm_dist_meta() { curl_ok "$@" "sha512-$(sha512_b64 "$SB/mir/cli.tgz")"; }
 fallback_tarball_urls() { curl_urls "$@"; }
 t   "download_tgz 校验通过" download_tgz 0.0.1 "$SB/out.tgz"
@@ -122,7 +136,7 @@ if ( alpine_select_mirror "$IDX" ) >/dev/null 2>&1 && [ -s "$IDX" ]; then
 else
     bad "alpine_select_mirror 取不到 APKINDEX (网络?)"
 fi
-# 用本地 file:// 镜像构造各种情形: a、b 是同一份好包, c 是被改过的, d 上什么都没有
+# 用本地镜像构造各种情形: a、b 是同一份好包, c 是被改过的, d 上什么都没有
 mkdir -p "$SB/fidx"; printf 'P:fakepkg\nV:1.0\nC:zz=\n' >"$SB/fidx/APKINDEX"
 FIDX="$SB/fakeidx.tar.gz"; tar czf "$FIDX" -C "$SB/fidx" APKINDEX
 trc "索引里没有这个包 → 1" 1 alpine_fetch_apk "$FIDX" nosuchpkg "$SB/x.apk"
@@ -130,7 +144,7 @@ mkdir -p "$SB/apk/a" "$SB/apk/b" "$SB/apk/c" "$SB/apk/d"
 printf 'GOOD' >"$SB/apk/a/fakepkg-1.0.apk"; cp "$SB/apk/a/fakepkg-1.0.apk" "$SB/apk/b/"
 printf 'EVIL' >"$SB/apk/c/fakepkg-1.0.apk"
 apk_out() { rm -f "$SB/f.apk" "$SB"/f.apk.[0-9]*; ( alpine_fetch_apk "$FIDX" fakepkg "$SB/f.apk" ) >/dev/null 2>&1 && [ "$(cat "$SB/f.apk")" = GOOD ]; }
-MA="file://$SB/apk/a"; MB="file://$SB/apk/b"; MC="file://$SB/apk/c"; MD="file://$SB/apk/d"
+MA="http://127.0.0.1:$PORT/apk/a"; MB="http://127.0.0.1:$PORT/apk/b"; MC="http://127.0.0.1:$PORT/apk/c"; MD="http://127.0.0.1:$PORT/apk/d"
 ALPINE_BASE="$MA"; ALPINE_MIRRORS=("$MA" "$MB")
 t "alpine_fetch_apk 两镜像一致 → 采用" apk_out
 ALPINE_BASE="$MA"; ALPINE_MIRRORS=("$MA" "$MB" "$MC")
@@ -166,15 +180,15 @@ r=0; out="$(printf '2.2.1 a /p/a\n2.2.1 b /p/b\n2.2.1 a /p/c\n' | pick_consisten
 
 # ---------- dns53 组件: 本地镜像 ----------
 cp -r "$ROOT/dns53" "$SB/m53a"; cp -r "$ROOT/dns53" "$SB/m53b"
-DNS53_RAW_BASES=("file://$SB/m53a" "file://$SB/m53b")
+DNS53_RAW_BASES=("http://127.0.0.1:$PORT/m53a" "http://127.0.0.1:$PORT/m53b")
 t "fetch_dns53_payload 两镜像一致 → 成功" fetch_dns53_payload "$SB/d53"
 [ -f "$SB/d53/dns53.js" ] && [ -f "$SB/d53/root.sh" ] && ok "fetch_dns53_payload 文件齐全" || bad "fetch_dns53_payload 文件"
 echo "# tampered" >>"$SB/m53b/dnsq.js"
 trc "fetch_dns53_payload 同版本内容不同 → 1" 1 fetch_dns53_payload "$SB/d53x"
 [ ! -e "$SB/d53x" ] && ok "被拒绝时不产出目录" || bad "被拒绝后仍产出目录"
-DNS53_RAW_BASES=("file://$SB/m53a" "file://$SB/does-not-exist")
+DNS53_RAW_BASES=("http://127.0.0.1:$PORT/m53a" "http://127.0.0.1:$PORT/does-not-exist")
 rm -rf "$SB/d53"; t "fetch_dns53_payload 只有一个镜像可达 → 仍成功" fetch_dns53_payload "$SB/d53"
-DNS53_RAW_BASES=("file://$SB/does-not-exist")
+DNS53_RAW_BASES=("http://127.0.0.1:$PORT/does-not-exist")
 trc "fetch_dns53_payload 全部不可达 → 1" 1 fetch_dns53_payload "$SB/d53y"
 
 # ---------- wrapper self-update: 本地镜像 ----------
@@ -182,7 +196,7 @@ fake_inst() {   # $1=路径 $2=版本 $3=标记文件
     printf '#!/usr/bin/env bash\nSCRIPT_VERSION="%s"\necho "$1" >>"%s"\n' "$2" "$3" >"$1"
 }
 fake_inst "$SB/i_a.sh" 9.9.9 "$SB/ran"; cp "$SB/i_a.sh" "$SB/i_b.sh"
-INSTALLER_URLS=("file://$SB/i_a.sh" "file://$SB/i_b.sh")
+INSTALLER_URLS=("http://127.0.0.1:$PORT/i_a.sh" "http://127.0.0.1:$PORT/i_b.sh")
 t "run_installer_from_remote 两镜像一致 → 运行" run_installer_from_remote
 grep -qx -- '--yes' "$SB/ran" && ok "self-update 以 --yes 运行" || bad "self-update 参数"
 rm -f "$SB/ran"
@@ -197,7 +211,7 @@ printf '<html>error page</html>' >"$SB/i_b.sh"
 t "self-update 镜像返回网页 → 忽略该镜像" run_installer_from_remote
 [ "$(wc -l <"$SB/ran")" = 1 ] && ok "self-update 网页镜像未被运行" || bad "self-update 网页镜像"
 rm -f "$SB/ran"
-INSTALLER_URLS=("file://$SB/i_b.sh")
+INSTALLER_URLS=("http://127.0.0.1:$PORT/i_b.sh")
 trc "self-update 只有网页可取 → 1" 1 run_installer_from_remote
 
 # ---------- last-good 备份与回滚: 仅 proot DNS 模式保留 .orig.last-good ----------

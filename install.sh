@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.11.17.1"
+SCRIPT_VERSION="2026.12.03.1"
 # 本次安装选定的 DNS 模式: sdcard (默认) / proot (无存储权限)
 DNS_MODE_DEFAULT="sdcard"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
@@ -207,15 +207,54 @@ fallback_tarball_urls() {
     printf 'https://registry.npmjs.org/%s/%s/-/%s-%s.tgz\n' "$scope" "$name" "$name" "$1"
 }
 
-# $1=版本 $2=输出文件: 带进度条下载; 每次下载后校验完整性, 不通过就换源。
+# $1=文件 → 输出 SHA-512 digest 的 base64, 即 npm dist.integrity 去掉 "sha512-" 后的部分。
+# (hex → 二进制 → base64, 不依赖 openssl / xxd)
+sha512_b64() {
+    local hex
+    hex="$(sha512sum "$1")" || return 1
+    printf "$(printf '%s' "${hex%% *}" | sed 's/../\\x&/g')" | base64 | tr -d '\n'
+}
+
+# $1=文件 $2=期望值 (sha512-<base64>, 来自 registry 的 dist.integrity) → 一致返回 0。
+# 只认 sha512: 出现别的算法说明 registry 的格式变了, 宁可失败也不要放行。
+verify_integrity() {
+    case "$2" in sha512-*) [ "$(sha512_b64 "$1")" = "${2#sha512-}" ] ;; *) return 1 ;; esac
+}
+
+# $1=版本 → 输出 "tarball URL<TAB>integrity" 两项。
+# 先问 npm (跟随你配置的 registry); npm 不可用时直接问 registry 的版本元数据。
+# 取不到 integrity 返回 1: 没有校验值就不下载。
+npm_dist_meta() {
+    local ver="$1" out="" tarball="" integ="" reg="" scope="" name=""
+    out="$(npm view "$NPM_PKG@$ver" dist.tarball dist.integrity 2>/dev/null)" || out=""
+    tarball="$(printf '%s\n' "$out" | sed -n "s/^dist\.tarball = '\(.*\)'$/\1/p" | head -1)"
+    integ="$(printf '%s\n' "$out" | sed -n "s/^dist\.integrity = '\(.*\)'$/\1/p" | head -1)"
+    if [ -z "$integ" ]; then
+        # scoped 包名在 URL 里要转义: @opencode/cli-… → @opencode%2fcli-…
+        scope="${NPM_PKG%%/*}"; name="${NPM_PKG#*/}"
+        for reg in "$(npm config get registry 2>/dev/null)" https://registry.npmmirror.com https://registry.npmjs.org; do
+            case "$reg" in http://*|https://*) ;; *) continue ;; esac
+            reg="${reg%/}"
+            out="$(curl -fsSL --connect-timeout 8 --max-time 20 "$reg/$scope%2f$name/$ver" 2>/dev/null)" || continue
+            tarball="$(printf '%s' "$out" | sed -n 's/.*"tarball":"\([^"]*\)".*/\1/p' | head -1)"
+            integ="$(printf '%s' "$out" | sed -n 's/.*"integrity":"\([^"]*\)".*/\1/p' | head -1)"
+            [ -n "$integ" ] && break
+        done
+    fi
+    [ -n "$integ" ] || return 1
+    printf '%s\t%s\n' "$tarball" "$integ"
+}
+
+# $1=版本 $2=输出文件: 带进度条下载; 每个源下载后都校验 SHA-512, 不通过就换源。
 # 背景同 install.sh: registry.npmjs.org 下 96MB 的包会被截断 (实测 4.3MB),
 # 而 curl 有时仍以 0 退出 → tar 解出残缺二进制 → patchelf 失败 → 验证时
-# 跑坏 ELF 段错误。所以必须校验大小 + gzip -t, 不通过就换源。
+# 跑坏 ELF 段错误。只看 gzip 完整性挡不住镜像/代理返回被改过的包,
+# 所以对照 registry 元数据里的 dist.integrity。
 download_tgz() {
     local ver="$1" out="$2"
-    local expect="" u="" alt="" got="" x="" urls=()
-    expect="$(npm view "$NPM_PKG@$ver" dist.size 2>/dev/null | tail -1)" || expect=""
-    u="$(npm view "$NPM_PKG@$ver" dist.tarball 2>/dev/null | tail -1)" || u=""
+    local meta="" u="" alt="" integ="" x="" urls=()
+    meta="$(npm_dist_meta "$ver")" || { echo "!! 取不到 $NPM_PKG@$ver 的完整性信息 (npm 与各 registry 均不可用)" >&2; return 1; }
+    IFS=$'\t' read -r u integ <<< "$meta"
     if [ -n "$u" ]; then
         case "$u" in
             *registry.npmjs.org*)     alt="${u/registry.npmjs.org/registry.npmmirror.com}"
@@ -229,13 +268,9 @@ download_tgz() {
 
     for u in "${urls[@]}"; do
         curl -fSL --progress-bar --connect-timeout 15 --max-time 900 "$u" -o "$out" || continue
-        got="$(stat -c%s "$out" 2>/dev/null || echo 0)"
-        if [ -n "$expect" ] && [ "$got" != "$expect" ]; then
-            echo "!! 下载不完整 (${got} / 期望 ${expect} 字节), 换源重试…" >&2
-            continue
-        fi
-        if ! gzip -t "$out" 2>/dev/null; then
-            echo "!! tarball 校验失败 (gzip -t 未通过), 换源重试…" >&2
+        if ! verify_integrity "$out" "$integ"; then
+            echo "!! SHA-512 校验失败 (与 registry 记录的 dist.integrity 不符), 换源重试…" >&2
+            rm -f "$out"   # 不合格的文件不留
             continue
         fi
         return 0
@@ -451,25 +486,34 @@ alpine_select_mirror() {
     fail "所有 Alpine 镜像都取不到 APKINDEX (网络问题?)"
 }
 
+# 输出 APKINDEX 文本 (纯文本索引)。两种解压方式都试: 某些 tar 不认 apk 的
+# 扩展头会报错退出, 那就先用 gzip 解开再喂给 tar。
+# 注意: 不能让 set -e 因为 pipeline 非零而"静默"退出 —— 曾出现过
+# "没有任何报错、脚本直接结束" 的情况。awk 打完就 exit, tar 会收到
+# SIGPIPE(141), 在 pipefail 下整条 pipeline 非零, 所以一律用 `|| true`:
+# 已经捕获的输出不会丢, 只吃掉非零退出码。
+apk_index_text() {
+    local idx="$1" out=""
+    out="$( { tar -xzOf "$idx" APKINDEX 2>/dev/null || true; } )" || true
+    [ -n "$out" ] || out="$( { gzip -dc "$idx" 2>/dev/null || true; } | tar -xOf - APKINDEX 2>/dev/null || true)" || true
+    printf '%s\n' "$out"
+}
+
 # $1=索引路径 $2=包名 → 当前版本号; 解析失败则输出空串。
-# 关键: 不能让 set -e 因为 pipeline 非零而"静默"退出 —— 曾出现过
-# "没有任何报错、脚本直接结束" 的情况 (某些 tar 不认 apk 的扩展头会报错退出)。
 alpine_version() {
-    local idx="$1" pkg="$2" out=""
-    # 注意: awk 打完就 exit, tar 会收到 SIGPIPE(141); 在 pipefail 下整条 pipeline 非零,
-    # 若写成 `out=$(...) || out=""` 会把已经取到的值清空, 且 set -e 会让脚本"静默结束"。
-    # 因此一律用 `|| true`: 保留已捕获的输出, 只吃掉非零退出码。
-    out=$( { tar -xzOf "$idx" APKINDEX 2>/dev/null || true; } \
-        | awk -F: -v p="$pkg" '$1=="P" && $2==p {f=1; next} f && $1=="V" {print $2; exit}') || true
-    # 回退: 用 gzip 先解压再喂给 tar, 绕开 tar 对 APK-TOOLS.checksum.SHA1 扩展头的处理差异
-    [ -n "$out" ] || out=$( { gzip -dc "$idx" 2>/dev/null || true; } | tar -xOf - APKINDEX 2>/dev/null \
-        | awk -F: -v p="$pkg" '$1=="P" && $2==p {f=1; next} f && $1=="V" {print $2; exit}') || true
-    printf '%s' "$out"
+    apk_index_text "$1" | awk -F: -v p="$2" '$1=="P" && $2==p {on=1; next} on && $1=="V" {print $2; exit}' || true
 }
 
 # $1=索引路径 $2=包名 $3=输出文件
+# 每个镜像各取一份再比对 (与 pick_consistent_copy 同一思路): 镜像出错或被改动时,
+# 它给的副本会与别的镜像不同。做法:
+#   全部一致 → 采用; 出现不一致 → 取"至少两份相同"的那一份;
+#   没有任何两份相同 → 无法判断, 放弃。
+# 局限: 所有镜像都返回同一份被改过的包时发现不了, 那需要校验 Alpine 的签名, 暂未做。
+# (索引里的 C: 校验值是 apk 工具自己的算法, 不是包文件的普通摘要, 这里算不出来)
 alpine_fetch_apk() {
-    local idx="$1" pkg="$2" out="$3" ver="" m i
+    local idx="$1" pkg="$2" out="$3" ver="" m i j n best_n=0 best_i=-1
+    local -a SUMS=()
     ver="$(alpine_version "$idx" "$pkg")" || true
     if [ -z "$ver" ]; then
         warn "解析 $pkg 版本号失败, 下面是 tar 的真实输出:"
@@ -483,14 +527,35 @@ alpine_fetch_apk() {
         [ "$m" = "${ALPINE_BASE:-}" ] && continue
         mirrors+=("$m")
     done
+    # 最多取 3 份: 够分出"多数派"了, 不必把每个镜像都问一遍
+    i=0
     for m in "${mirrors[@]}"; do
-        if curl -fsSL --connect-timeout 10 --max-time 120 "$m/$pkg-$ver.apk" -o "$out"; then
-            info "$pkg-$ver.apk ← $(apk_mirror_host "$m")"
-            return 0
+        if curl -fsSL --connect-timeout 10 --max-time 60 "$m/$pkg-$ver.apk" -o "$out.$i"; then
+            SUMS+=("$(sha256sum "$out.$i" | cut -d' ' -f1)")
+            i=$((i + 1))
+        else
+            warn "$pkg-$ver.apk 下载失败: $(apk_mirror_host "$m")"
         fi
-        warn "$pkg-$ver.apk 下载失败: $(apk_mirror_host "$m")"
+        [ "$i" -ge 3 ] && break
     done
-    fail "$pkg.apk 下载失败 (已试 ${#mirrors[@]} 个镜像)"
+    [ "$i" -gt 0 ] || fail "$pkg.apk 下载失败 (已试 ${#mirrors[@]} 个镜像)"
+    for ((i = 0; i < ${#SUMS[@]}; i++)); do
+        n=0
+        for ((j = 0; j < ${#SUMS[@]}; j++)); do
+            [ "${SUMS[$j]}" = "${SUMS[$i]}" ] && n=$((n + 1))
+        done
+        if [ "$n" -gt "$best_n" ]; then best_n="$n"; best_i="$i"; fi
+    done
+    if [ "$best_n" -lt "${#SUMS[@]}" ]; then
+        warn "$pkg-$ver.apk 各镜像内容不一致 (${#SUMS[@]} 份里 ${best_n} 份相同)"
+        if [ "$best_n" -lt 2 ]; then
+            rm -f "$out".[0-9]*
+            fail "无法判断哪一份 $pkg-$ver.apk 是对的, 已放弃"
+        fi
+    fi
+    info "$pkg-$ver.apk (取到 ${#SUMS[@]} 份, ${best_n} 份一致)"
+    mv -f "$out.$best_i" "$out"
+    rm -f "$out".[0-9]*
 }
 
 # 需要: ld-musl-aarch64.so.1 + libstdc++.so.6 + libgcc_s.so.1
@@ -547,23 +612,68 @@ DNS53_RAW_BASES=(
 )
 DNS53_FILES=(install.sh VERSION root.sh dns53.js dns-bootstrap.js dnsq.js check_dns.sh dns53-aaaa)
 
-fetch_dns53_payload() {
-    local dst="$1" base f all
-    mkdir -p "$dst"
-    for base in "${DNS53_RAW_BASES[@]}"; do
-        all=1
-        for f in "${DNS53_FILES[@]}"; do
-            if ! curl -fsSL --connect-timeout 10 --max-time 60 "$base/$f" -o "$dst/$f"; then
-                all=0
-                break
-            fi
-        done
-        if [ "$all" = "1" ]; then
-            return 0
+# ---------- 多镜像交叉比对 ----------
+# 安装脚本和 dns53 组件都经第三方镜像分发 (gh-proxy / jsDelivr), 任何一个镜像都能改内容。
+# 低成本的防护: 把各镜像给的副本放在一起比 ——
+#   版本号相同的副本, 内容哈希必须一致, 否则拒绝 (镜像被篡改, 或缓存出了半截文件);
+#   版本号不同是常态 (jsDelivr 缓存约 12 小时, 新提交后它还是旧版), 取版本最高的那份。
+# 局限: 挡不住"改内容的同时把版本号也抬高"的镜像, 只防缓存损坏和不动版本号的篡改;
+# 真正的防线是签名校验, 本项目暂未做。
+# stdin: 每行 "版本 哈希 路径" (每个可达镜像一份副本) → 标准输出打印应采用的路径。
+# 返回: 0 = 已交叉比对通过; 1 = 内容不一致 (拒绝); 2 = 只有一份副本, 无从比对。
+pick_consistent_copy() {
+    local -a V=() S=() P=()
+    local ver sha path top="" chosen="" want="" i n=0
+    while read -r ver sha path; do V+=("$ver"); S+=("$sha"); P+=("$path"); done
+    [ "${#V[@]}" -gt 0 ] || return 1
+    top="$(printf '%s\n' "${V[@]}" | sort -V | tail -1)"
+    for i in "${!V[@]}"; do
+        [ "${V[$i]}" = "$top" ] || continue
+        n=$((n + 1))
+        if [ -z "$chosen" ]; then
+            chosen="${P[$i]}"; want="${S[$i]}"
+        elif [ "${S[$i]}" != "$want" ]; then
+            echo "!! 版本 $top 在不同镜像上内容不一致, 已拒绝 (镜像被篡改或缓存损坏)" >&2
+            return 1
         fi
-        warn "dns53 组件下载失败, 换源: $base"
     done
-    return 1
+    printf '%s' "$chosen"
+    [ "$n" -ge 2 ] || return 2
+}
+
+# $1=目标目录: 逐个镜像各取一份完整副本, 交叉比对后把选中的那份放进去。
+# 全部镜像都取不到返回 1。会多花一两个小请求, 换来不被单个镜像牵着走。
+fetch_dns53_payload() {
+    local dst="$1" base f d i all
+    local work choice="" rc=0 k
+    local -a VERS=() SHAS=() DIRS=()
+    work="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/dns53-src.XXXXXX")" || return 1
+    i=0
+    for base in "${DNS53_RAW_BASES[@]}"; do
+        d="$work/$i"; i=$((i + 1)); all=1
+        mkdir -p "$d"
+        for f in "${DNS53_FILES[@]}"; do
+            curl -fsSL --connect-timeout 5 --max-time 60 "$base/$f" -o "$d/$f" 2>/dev/null || { all=0; break; }
+        done
+        if [ "$all" = 1 ] && [ -n "$(tr -d '[:space:]' <"$d/VERSION")" ]; then
+            VERS+=("$(tr -d '[:space:]' <"$d/VERSION")")
+            SHAS+=("$(cat "$d"/* | sha256sum | cut -d' ' -f1)")
+            DIRS+=("$d")
+        else
+            rm -rf "$d"
+        fi
+    done
+    if [ "${#DIRS[@]}" -eq 0 ]; then rm -rf "$work"; return 1; fi
+    choice="$(for ((k = 0; k < ${#DIRS[@]}; k++)); do
+                 printf '%s %s %s\n' "${VERS[$k]}" "${SHAS[$k]}" "${DIRS[$k]}"
+             done | pick_consistent_copy)" || rc=$?
+    case "$rc" in
+        1) warn "dns53 组件在各镜像上内容不一致, 拒绝安装"; rm -rf "$work"; return 1 ;;
+        2) info "dns53 组件: 只有一个镜像提供了该版本, 未能交叉比对" ;;
+    esac
+    mkdir -p "$dst"
+    cp "$choice"/* "$dst"/
+    rm -rf "$work"
 }
 
 install_dns53() {
@@ -918,14 +1028,51 @@ fallback_tarball_urls() {
     printf 'https://registry.npmjs.org/%s/%s/-/%s-%s.tgz\n' "$scope" "$name" "$name" "$1"
 }
 
-# $1=版本 $2=输出文件: 带进度条下载 + 大小/gzip 校验, 不通过自动换镜像
-# (npmjs 曾出现 curl 退出码 0 但只下了 4.3MB / 96MB 的截断包 → 必须校验内容)
+# $1=文件 → 输出 SHA-512 digest 的 base64 (与 install.sh 同)
+sha512_b64() {
+    local hex
+    hex="$(sha512sum "$1")" || return 1
+    printf "$(printf '%s' "${hex%% *}" | sed 's/../\\x&/g')" | base64 | tr -d '\n'
+}
+
+# $1=文件 $2=期望值 (sha512-<base64>, 来自 registry 的 dist.integrity) → 一致返回 0。
+# 只认 sha512: 出现别的算法说明 registry 的格式变了, 宁可失败也不要放行。
+verify_integrity() {
+    case "$2" in sha512-*) [ "$(sha512_b64 "$1")" = "${2#sha512-}" ] ;; *) return 1 ;; esac
+}
+
+# $1=版本 → 输出 "tarball URL<TAB>integrity" 两项 (与 install.sh 同)。
+# 先问 npm (跟随你配置的 registry); npm 不可用时直接问 registry 的版本元数据。
+# 取不到 integrity 返回 1: 没有校验值就不下载。
+npm_dist_meta() {
+    local ver="$1" out="" tarball="" integ="" reg="" scope="" name=""
+    out="$(npm view "$NPM_PKG@$ver" dist.tarball dist.integrity 2>/dev/null)" || out=""
+    tarball="$(printf '%s\n' "$out" | sed -n "s/^dist\.tarball = '\(.*\)'$/\1/p" | head -1)"
+    integ="$(printf '%s\n' "$out" | sed -n "s/^dist\.integrity = '\(.*\)'$/\1/p" | head -1)"
+    if [ -z "$integ" ]; then
+        # scoped 包名在 URL 里要转义: @opencode/cli-… → @opencode%2fcli-…
+        scope="${NPM_PKG%%/*}"; name="${NPM_PKG#*/}"
+        for reg in "$(npm config get registry 2>/dev/null)" https://registry.npmmirror.com https://registry.npmjs.org; do
+            case "$reg" in http://*|https://*) ;; *) continue ;; esac
+            reg="${reg%/}"
+            out="$(curl -fsSL --connect-timeout 8 --max-time 20 "$reg/$scope%2f$name/$ver" 2>/dev/null)" || continue
+            tarball="$(printf '%s' "$out" | sed -n 's/.*"tarball":"\([^"]*\)".*/\1/p' | head -1)"
+            integ="$(printf '%s' "$out" | sed -n 's/.*"integrity":"\([^"]*\)".*/\1/p' | head -1)"
+            [ -n "$integ" ] && break
+        done
+    fi
+    [ -n "$integ" ] || return 1
+    printf '%s\t%s\n' "$tarball" "$integ"
+}
+
+# $1=版本 $2=输出文件: 带进度条下载; 每个源下载后都校验 SHA-512, 不通过自动换镜像。
+# (npmjs 曾出现 curl 退出码 0 但只下了 4.3MB / 96MB 的截断包 → 必须校验内容;
+#   gzip 完整性挡不住被改过的包, 所以对照 registry 的 dist.integrity)
 download_asset() {
     local ver="$1" out="$2"
-    local expect="" url="" alt="" u="" got=""
-    local -a urls=()
-    expect="$(npm view "$NPM_PKG@$ver" dist.size 2>/dev/null | tail -1)" || expect=""
-    url="$(npm view "$NPM_PKG@$ver" dist.tarball 2>/dev/null | tail -1)" || url=""
+    local meta="" url="" alt="" u="" integ="" x="" urls=()
+    meta="$(npm_dist_meta "$ver")" || { echo "!! 取不到 $NPM_PKG@$ver 的完整性信息 (npm 与各 registry 均不可用)" >&2; return 1; }
+    IFS=$'\t' read -r url integ <<< "$meta"
     if [ -n "$url" ]; then
         case "$url" in
             *registry.npmjs.org*)     alt="${url/registry.npmjs.org/registry.npmmirror.com}"
@@ -939,13 +1086,9 @@ download_asset() {
 
     for u in "${urls[@]}"; do
         curl -fSL --progress-bar --connect-timeout 15 --max-time 900 "$u" -o "$out" || continue
-        got="$(stat -c%s "$out" 2>/dev/null || echo 0)"
-        if [ -n "$expect" ] && [ "$got" != "$expect" ]; then
-            echo "!! 下载不完整 (${got} / 期望 ${expect} 字节), 换源重试…" >&2
-            continue
-        fi
-        if ! gzip -t "$out" 2>/dev/null; then
-            echo "!! tarball 校验失败 (gzip -t 未通过), 换源重试…" >&2
+        if ! verify_integrity "$out" "$integ"; then
+            echo "!! SHA-512 校验失败 (与 registry 记录的 dist.integrity 不符), 换源重试…" >&2
+            rm -f "$out"   # 不合格的文件不留
             continue
         fi
         return 0
@@ -1281,22 +1424,72 @@ script_version_newer() {
     [ "$remote" != "$localv" ] && version_ge "$remote" "$localv"
 }
 
-# 下载并运行安装脚本。--yes: 非交互, 跳过 pkg upgrade / 镜像切换 / 存储弹窗。
+# ---------- 多镜像交叉比对 (与 install.sh 同) ----------
+# 安装脚本经第三方镜像分发 (gh-proxy / jsDelivr), 任何一个镜像都能改内容。
+# 把各镜像给的副本放在一起比: 版本号相同的副本内容哈希必须一致, 否则拒绝;
+# 版本号不同是常态 (jsDelivr 缓存约 12 小时, 新提交后它还是旧版), 取版本最高的那份。
+# 局限: 挡不住"改内容的同时把版本号也抬高"的镜像; 真正的防线是签名校验, 暂未做。
+# stdin: 每行 "版本 哈希 路径" → 标准输出打印应采用的路径。
+# 返回: 0 = 交叉比对通过; 1 = 内容不一致; 2 = 只有一份副本, 无从比对。
+pick_consistent_copy() {
+    local -a V=() S=() P=()
+    local ver sha path top="" chosen="" want="" i n=0
+    while read -r ver sha path; do V+=("$ver"); S+=("$sha"); P+=("$path"); done
+    [ "${#V[@]}" -gt 0 ] || return 1
+    top="$(printf '%s\n' "${V[@]}" | sort -V | tail -1)"
+    for i in "${!V[@]}"; do
+        [ "${V[$i]}" = "$top" ] || continue
+        n=$((n + 1))
+        if [ -z "$chosen" ]; then
+            chosen="${P[$i]}"; want="${S[$i]}"
+        elif [ "${S[$i]}" != "$want" ]; then
+            echo "!! 版本 $top 在不同镜像上内容不一致, 已拒绝 (镜像被篡改或缓存损坏)" >&2
+            return 1
+        fi
+    done
+    printf '%s' "$chosen"
+    [ "$n" -ge 2 ] || return 2
+}
+
+# 下载安装脚本: 各镜像各取一份, 交叉比对后运行。
+# --yes: 非交互, 跳过 pkg upgrade / 镜像切换 / 存储弹窗。
 run_installer_from_remote() {
-    local url tmp rc bust
+    local url bust ver file work rc=0 choice="" n=0 k
+    local -a VERS=() SHAS=() FILES=()
     bust="$(date +%s)"
+    work="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/opencode-installer.XXXXXX")" || return 1
+    # 双引号立即展开路径, 避免 RETURN trap 泄漏到调用方后 $work 未绑定
+    trap "rm -rf '$work'" RETURN
     for url in "${INSTALLER_URLS[@]}"; do
         url="${url/__TS__/$bust}"
-        tmp="$(mktemp "${TMPDIR:-$PREFIX/tmp}/opencode-install.XXXXXX" 2>/dev/null)" || continue
-        if curl -fsSL --connect-timeout 8 --max-time 90 -o "$tmp" "$url" 2>/dev/null; then
-            bash "$tmp" --yes
-            rc=$?
-            rm -f "$tmp"
-            return "$rc"
+        file="$work/$n.sh"
+        curl -fsSL --connect-timeout 5 --max-time 90 -o "$file" "$url" 2>/dev/null || continue
+        # 镜像出错时可能返回 HTTP 200 的网页, 用版本号那行认一下是不是安装脚本
+        ver="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)"$/\1/p' "$file" | head -1)"
+        if [ -z "$ver" ]; then
+            echo "!! 镜像返回的内容不是安装脚本, 已忽略: $url" >&2
+            rm -f "$file"
+            continue
         fi
-        rm -f "$tmp"
+        VERS+=("$ver")
+        SHAS+=("$(sha256sum "$file" | cut -d' ' -f1)")
+        FILES+=("$file")
+        n=$((n + 1))
     done
-    return 1
+    [ "${#FILES[@]}" -gt 0 ] || return 1
+    choice="$(for ((k = 0; k < ${#FILES[@]}; k++)); do
+                 printf '%s %s %s\n' "${VERS[$k]}" "${SHAS[$k]}" "${FILES[$k]}"
+             done | pick_consistent_copy)" || rc=$?
+    if [ "$rc" = 1 ]; then
+        echo "!! 安装脚本在各镜像上内容不一致, 拒绝执行" >&2
+        return 1
+    fi
+    if [ "$rc" = 2 ]; then
+        echo "  只有一个镜像提供了该版本 (其余镜像缓存滞后或不可达), 未能交叉比对" >&2
+    fi
+    bash "$choice" --yes
+    rc=$?
+    return "$rc"
 }
 
 GLIBC_PATCHELF="$PREFIX/glibc/bin/patchelf"
@@ -1458,6 +1651,9 @@ do_update() {
     fi
     echo "✓ 更新完成: $(run_opencode "$REAL_BIN" --version) (模式: $mode)"
 }
+
+# 被 source 时 (测试用) 到此为止, 只加载函数; 正常执行时 return 会失败, 继续往下
+return 0 2>/dev/null || true
 
 case "${1:-}" in
     --update|-u|update|upgrade)
@@ -1792,37 +1988,43 @@ ensure_storage_permission() {
 }
 
 # ---------- 主流程 ----------
-NONINTERACTIVE=0
-case "${1:-}" in
-    --uninstall) uninstall ;;
-    --yes|-y) NONINTERACTIVE=1 ;;
-esac
+main() {
+    NONINTERACTIVE=0
+    case "${1:-}" in
+        --uninstall) uninstall ;;
+        --yes|-y) NONINTERACTIVE=1 ;;
+    esac
 
-info "opencode-termux 安装脚本 v$SCRIPT_VERSION — 仅支持 Termux aarch64"
-check_environment
-STORAGE_OK=0
-if [ "$NONINTERACTIVE" = "1" ]; then
-    info "非交互模式: 跳过 pkg upgrade / 镜像切换 / 存储权限弹窗"
-    ensure_storage_permission 0 && STORAGE_OK=1 || true
-else
-    ensure_storage_permission && STORAGE_OK=1 || true
-    fix_mirror
-    upgrade_packages
-fi
-# 拿不到存储权限 → 自动降级到 proot DNS 模式 (安装 proot 作为降级路径)
-if [ "$STORAGE_OK" != "1" ]; then
-    if ensure_proot; then
-        DNS_MODE_DEFAULT="proot"
-        warn "无存储权限: DNS 将走 proot 模式 (不依赖 /sdcard)"
-        warn "  之后授予存储权限会自动切回 sdcard, 无需重装"
+    info "opencode-termux 安装脚本 v$SCRIPT_VERSION — 仅支持 Termux aarch64"
+    check_environment
+    STORAGE_OK=0
+    if [ "$NONINTERACTIVE" = "1" ]; then
+        info "非交互模式: 跳过 pkg upgrade / 镜像切换 / 存储权限弹窗"
+        ensure_storage_permission 0 && STORAGE_OK=1 || true
+    else
+        ensure_storage_permission && STORAGE_OK=1 || true
+        fix_mirror
+        upgrade_packages
     fi
-fi
-install_dependencies
-install_musl_libs
-install_dns53
-install_opencode
-write_wrapper
-verify
-if [ "$NONINTERACTIVE" != "1" ]; then
-    show_guide
-fi
+    # 拿不到存储权限 → 自动降级到 proot DNS 模式 (安装 proot 作为降级路径)
+    if [ "$STORAGE_OK" != "1" ]; then
+        if ensure_proot; then
+            DNS_MODE_DEFAULT="proot"
+            warn "无存储权限: DNS 将走 proot 模式 (不依赖 /sdcard)"
+            warn "  之后授予存储权限会自动切回 sdcard, 无需重装"
+        fi
+    fi
+    install_dependencies
+    install_musl_libs
+    install_dns53
+    install_opencode
+    write_wrapper
+    verify
+    if [ "$NONINTERACTIVE" != "1" ]; then
+        show_guide
+    fi
+}
+
+# 被 source 时 (测试用) 只加载函数, 不安装; 正常执行时 return 会失败, 于是执行 main。
+# (不拿 BASH_SOURCE 和 $0 比: 那样 `curl … | bash` 的用法会两条路径对不上而不安装)
+return 0 2>/dev/null || main "$@"

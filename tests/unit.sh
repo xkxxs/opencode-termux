@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# install.sh 与它生成的 wrapper 的单元测试。
+# 全程在临时目录里跑 (假的 $PREFIX / $HOME), 不碰真实安装。
+# 需要联网的用例只下很小的元数据/索引; 大文件下载由 tests/integration.sh 在真机上验。
+#
+# 用法: bash tests/unit.sh
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SB="$(mktemp -d "${TMPDIR:-/tmp}/oc-unit.XXXXXX")"
+trap 'rm -rf "$SB"' EXIT
+# wrapper 会导出 SSL_CERT_FILE=$PREFIX/etc/tls/cert.pem; 沙箱里没有这个文件, 会让 curl 的
+# HTTPS 请求全部失败, 所以先记下真实的那份, 加载完 wrapper 后指回去
+REAL_CERT="${PREFIX:-/usr}/etc/tls/cert.pem"
+export PREFIX="$SB/prefix" HOME="$SB/home"
+mkdir -p "$PREFIX" "$HOME"
+
+# 加载安装器的函数: 脚本末尾的 return 让它被 source 时不执行安装
+# shellcheck source=../install.sh
+source "$ROOT/install.sh"
+# 抽出生成的 wrapper, 同样只加载函数
+awk '/^    cat > "\$WRAPPER_PATH" << .WRAPPER_EOF.$/{f=1;next} /^WRAPPER_EOF$/{f=0} f' \
+    "$ROOT/install.sh" >"$SB/wrapper.sh"
+# shellcheck source=/dev/null
+source "$SB/wrapper.sh"
+# wrapper 顶部带 set -euo pipefail, 会在测试脚本里"任何一步非零就退出", 关掉 -e
+set +e
+if [ -f "$REAL_CERT" ]; then export SSL_CERT_FILE="$REAL_CERT"; else unset SSL_CERT_FILE; fi
+
+N=0; FAILED=0
+ok()   { N=$((N + 1)); echo "ok $N - $*"; }
+bad()  { N=$((N + 1)); FAILED=$((FAILED + 1)); echo "not ok $N - $*"; }
+# $1=描述, 其余=命令/函数: 退出码为 0 记通过
+t()    { local d="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else bad "$d"; fi; }
+# $1=描述, 其余=命令/函数: 在子 shell 里跑, 退出码为 0 记通过
+# (安装器里 fail 会直接 exit, 只能隔离在子 shell 里)
+ts()   { local d="$1"; shift; if ( "$@" ) >/dev/null 2>&1; then ok "$d"; else bad "$d"; fi; }
+# $1=描述 $2=期望退出码, 其余=命令/函数 (子 shell 里跑)
+trc()  { local d="$1" want="$2" rc=0; shift 2; ( "$@" ) >/dev/null 2>&1; rc=$?
+         [ "$rc" = "$want" ] && ok "$d" || bad "$d (exit $rc, want $want)"; }
+
+# ---------- 哈希 / 完整性 ----------
+# 期望值不写死, 用另一条路算: 把 base64 解回十六进制, 与 coreutils 的摘要比对
+h2b() { printf '%s' "$1" | base64 -d | od -An -tx1 | tr -d ' \n'; }
+printf 'hello' >"$SB/h.txt"
+[ "$(h2b "$(sha512_b64 "$SB/h.txt")")" = "$(sha512sum "$SB/h.txt" | cut -d' ' -f1)" ] \
+    && ok "sha512_b64" || bad "sha512_b64"
+trc "sha512_b64 文件不存在 → 1" 1 sha512_b64 "$SB/no-such-file"
+GOOD="sha512-$(sha512_b64 "$SB/h.txt")"
+t   "verify_integrity 一致" verify_integrity "$SB/h.txt" "$GOOD"
+printf 'hellp' >"$SB/h2.txt"
+trc "verify_integrity 内容被改 → 1" 1 verify_integrity "$SB/h2.txt" "$GOOD"
+trc "verify_integrity 期望值被改 → 1" 1 verify_integrity "$SB/h.txt" "${GOOD}x"
+trc "verify_integrity 非 sha512 算法不放行 → 1" 1 verify_integrity "$SB/h.txt" "sha256-abc"
+trc "verify_integrity 期望值为空 → 1" 1 verify_integrity "$SB/h.txt" ""
+
+# ---------- npm 元数据 (联网, 只取元数据) ----------
+if meta="$(npm_dist_meta "${TEST_OC_VERSION:-2.4.3}")" && [ -n "$meta" ]; then
+    IFS=$'\t' read -r TU TI <<<"$meta"
+    case "$TU" in https://*) ok "npm_dist_meta 给出 tarball URL" ;; *) bad "npm_dist_meta tarball URL: $TU" ;; esac
+    case "$TI" in sha512-*==) ok "npm_dist_meta 给出 sha512 integrity" ;; *) bad "npm_dist_meta integrity: $TI" ;; esac
+    # npm 不可用时走 registry 元数据: 把 npm 换成空命令再取一次。
+    # 两个 registry 给的 tarball 主机名不同 (npmmirror 会改写成自己的域名), 所以只比 integrity
+    npm() { return 127; }
+    if meta2="$(npm_dist_meta "${TEST_OC_VERSION:-2.4.3}")" && IFS=$'\t' read -r _ TI2 <<<"$meta2" && [ "$TI2" = "$TI" ]; then
+        ok "npm 不可用时从 registry 元数据取到相同的 integrity"
+    else
+        bad "npm 不可用时的 registry 回退 (meta2=$meta2)"
+    fi
+    unset -f npm
+else
+    bad "npm_dist_meta 取不到元数据 (网络?)"
+fi
+
+# ---------- OpenCode 包下载: 校验通过 / 被改拒绝 ----------
+# 用本地 file:// 当镜像, 免得每个用例都下 96MB
+mkdir -p "$SB/mir" && tar czf "$SB/mir/cli.tgz" -C "$SB" h.txt
+curl_ok() {   # 假的 npm_dist_meta: $2 = 声称的 integrity
+    printf 'file://%s\t%s\n' "$SB/mir/cli.tgz" "$2"
+}
+curl_urls() { echo "file://$SB/mir/cli.tgz"; }
+npm_dist_meta() { curl_ok "$@" "sha512-$(sha512_b64 "$SB/mir/cli.tgz")"; }
+fallback_tarball_urls() { curl_urls "$@"; }
+t   "download_tgz 校验通过" download_tgz 0.0.1 "$SB/out.tgz"
+cmp -s "$SB/mir/cli.tgz" "$SB/out.tgz" && ok "download_tgz 文件内容原样落盘" || bad "download_tgz 落盘内容"
+rm -f "$SB/out.tgz"
+npm_dist_meta() { curl_ok "$@" "sha512-$(sha512_b64 "$SB/h.txt")"; }
+trc "download_tgz integrity 不符 → 1, 不留文件" 1 download_tgz 0.0.1 "$SB/out.tgz"
+[ ! -e "$SB/out.tgz" ] && ok "download_tgz 失败时不产出文件" || bad "download_tgz 失败后仍有文件"
+npm_dist_meta() { return 1; }
+trc "取不到 integrity → 不下载, 返回 1" 1 download_tgz 0.0.1 "$SB/out.tgz"
+# wrapper 里是同名逻辑的另一个副本 (download_asset), 同样验一遍
+npm_dist_meta() { curl_ok "$@" "sha512-$(sha512_b64 "$SB/mir/cli.tgz")"; }
+t   "wrapper download_asset 校验通过" download_asset 0.0.1 "$SB/out2.tgz"
+rm -f "$SB/out2.tgz"
+npm_dist_meta() { curl_ok "$@" "sha512-$(sha512_b64 "$SB/h.txt")"; }
+trc "wrapper download_asset integrity 不符 → 1" 1 download_asset 0.0.1 "$SB/out2.tgz"
+
+# ---------- Alpine 包: 多镜像各取一份再比对 ----------
+IDX="$SB/APKINDEX.tar.gz"
+if ( alpine_select_mirror "$IDX" ) >/dev/null 2>&1 && [ -s "$IDX" ]; then
+    [ -n "$(alpine_version "$IDX" musl)" ] && ok "alpine_version 取到版本号" || bad "alpine_version"
+    [ "$(apk_index_text "$IDX")" = "$(gzip -dc "$IDX" | tar -xOf - APKINDEX 2>/dev/null || true)" ] \
+        && ok "apk_index_text 与直接解压一致" || bad "apk_index_text"
+else
+    bad "alpine_select_mirror 取不到 APKINDEX (网络?)"
+fi
+# 用本地 file:// 镜像构造各种情形: a、b 是同一份好包, c 是被改过的, d 上什么都没有
+mkdir -p "$SB/fidx"; printf 'P:fakepkg\nV:1.0\nC:zz=\n' >"$SB/fidx/APKINDEX"
+FIDX="$SB/fakeidx.tar.gz"; tar czf "$FIDX" -C "$SB/fidx" APKINDEX
+trc "索引里没有这个包 → 1" 1 alpine_fetch_apk "$FIDX" nosuchpkg "$SB/x.apk"
+mkdir -p "$SB/apk/a" "$SB/apk/b" "$SB/apk/c" "$SB/apk/d"
+printf 'GOOD' >"$SB/apk/a/fakepkg-1.0.apk"; cp "$SB/apk/a/fakepkg-1.0.apk" "$SB/apk/b/"
+printf 'EVIL' >"$SB/apk/c/fakepkg-1.0.apk"
+apk_out() { rm -f "$SB/f.apk" "$SB"/f.apk.[0-9]*; ( alpine_fetch_apk "$FIDX" fakepkg "$SB/f.apk" ) >/dev/null 2>&1 && [ "$(cat "$SB/f.apk")" = GOOD ]; }
+A="file://$SB/apk/a"; B="file://$SB/apk/b"; C="file://$SB/apk/c"; D="file://$SB/apk/d"
+ALPINE_BASE="$A"; ALPINE_MIRRORS=("$A" "$B")
+t "alpine_fetch_apk 两镜像一致 → 采用" apk_out
+ALPINE_BASE="$A"; ALPINE_MIRRORS=("$A" "$B" "$C")
+t "alpine_fetch_apk 三份里两份相同 → 采用多数派 (坏镜像在后)" apk_out
+ALPINE_BASE="$C"; ALPINE_MIRRORS=("$A" "$B" "$C")
+t "alpine_fetch_apk 坏镜像排在第一 → 仍采用多数派" apk_out
+ALPINE_BASE="$A"; ALPINE_MIRRORS=("$A" "$D")
+t "alpine_fetch_apk 只有一个镜像可达 → 采用仅有的一份" apk_out
+[ -z "$(ls "$SB"/f.apk.[0-9]* 2>/dev/null)" ] && ok "alpine_fetch_apk 成功后不留临时副本" || bad "alpine_fetch_apk 临时副本"
+printf 'X' >"$SB/apk/b/fakepkg-1.0.apk"
+ALPINE_BASE="$A"; ALPINE_MIRRORS=("$A" "$B" "$C")
+trc "alpine_fetch_apk 三份各不相同 → 1" 1 alpine_fetch_apk "$FIDX" fakepkg "$SB/f.apk"
+[ -z "$(ls "$SB"/f.apk.[0-9]* 2>/dev/null)" ] && ok "alpine_fetch_apk 放弃后不留临时副本" || bad "alpine_fetch_apk 放弃后残留"
+ALPINE_BASE="$D"; ALPINE_MIRRORS=("$D")
+trc "alpine_fetch_apk 全部镜像都取不到 → 1" 1 alpine_fetch_apk "$FIDX" fakepkg "$SB/f.apk"
+ALPINE_BASE=""; ALPINE_MIRRORS=()
+
+# ---------- 多镜像交叉比对 ----------
+r=0; out="$(printf '1.0 a /p/a\n1.0 a /p/b\n' | pick_consistent_copy)" || r=$?
+[ "$r" = 0 ] && [ "$out" = "/p/a" ] && ok "pick_consistent_copy 两份一致 → 0, 取第一份" || bad "pcc 一致 (rc=$r out=$out)"
+r=0; out="$(printf '1.0 a /p/a\n1.0 b /p/b\n' | pick_consistent_copy 2>/dev/null)" || r=$?
+[ "$r" = 1 ] && ok "pick_consistent_copy 同版本内容不同 → 1" || bad "pcc 不一致 (rc=$r)"
+r=0; out="$(printf '1.0 a /p/a\n1.0 a /p/b\n0.9 z /p/c\n' | pick_consistent_copy)" || r=$?
+[ "$r" = 0 ] && [ "$out" = "/p/a" ] && ok "pick_consistent_copy 忽略低版本副本" || bad "pcc 忽略低版本 (rc=$r out=$out)"
+r=0; out="$(printf '1.0 a /p/a\n0.9 z /p/c\n' | pick_consistent_copy 2>/dev/null)" || r=$?
+[ "$r" = 2 ] && [ "$out" = "/p/a" ] && ok "pick_consistent_copy 版本不同 → 取最高版, 返回 2" || bad "pcc 版本不同 (rc=$r out=$out)"
+r=0; out="$(printf '2026.12.3.1 a /p/a\n2026.11.17.1 b /p/b\n' | pick_consistent_copy 2>/dev/null)" || r=$?
+[ "$r" = 2 ] && [ "$out" = "/p/a" ] && ok "pick_consistent_copy 按日期式版本比较" || bad "pcc 日期版本 (rc=$r out=$out)"
+r=0; printf '' | pick_consistent_copy >/dev/null 2>&1 || r=$?
+[ "$r" = 1 ] && ok "pick_consistent_copy 没有副本 → 1" || bad "pcc 空 (rc=$r)"
+r=0; out="$(printf '2.2.1 a /p/a\n2.2.1 b /p/b\n2.2.1 a /p/c\n' | pick_consistent_copy 2>/dev/null)" || r=$?
+[ "$r" = 1 ] && ok "pick_consistent_copy 三份里有一份不同 → 1" || bad "pcc 三份不一致 (rc=$r)"
+
+# ---------- dns53 组件: 本地镜像 ----------
+cp -r "$ROOT/dns53" "$SB/m53a"; cp -r "$ROOT/dns53" "$SB/m53b"
+DNS53_RAW_BASES=("file://$SB/m53a" "file://$SB/m53b")
+t "fetch_dns53_payload 两镜像一致 → 成功" fetch_dns53_payload "$SB/d53"
+[ -f "$SB/d53/dns53.js" ] && [ -f "$SB/d53/root.sh" ] && ok "fetch_dns53_payload 文件齐全" || bad "fetch_dns53_payload 文件"
+echo "# tampered" >>"$SB/m53b/dnsq.js"
+trc "fetch_dns53_payload 同版本内容不同 → 1" 1 fetch_dns53_payload "$SB/d53x"
+[ ! -e "$SB/d53x" ] && ok "被拒绝时不产出目录" || bad "被拒绝后仍产出目录"
+DNS53_RAW_BASES=("file://$SB/m53a" "file://$SB/does-not-exist")
+rm -rf "$SB/d53"; t "fetch_dns53_payload 只有一个镜像可达 → 仍成功" fetch_dns53_payload "$SB/d53"
+DNS53_RAW_BASES=("file://$SB/does-not-exist")
+trc "fetch_dns53_payload 全部不可达 → 1" 1 fetch_dns53_payload "$SB/d53y"
+
+# ---------- wrapper self-update: 本地镜像 ----------
+fake_inst() {   # $1=路径 $2=版本 $3=标记文件
+    printf '#!/usr/bin/env bash\nSCRIPT_VERSION="%s"\necho "$1" >>"%s"\n' "$2" "$3" >"$1"
+}
+fake_inst "$SB/i_a.sh" 9.9.9 "$SB/ran"; cp "$SB/i_a.sh" "$SB/i_b.sh"
+INSTALLER_URLS=("file://$SB/i_a.sh" "file://$SB/i_b.sh")
+t "run_installer_from_remote 两镜像一致 → 运行" run_installer_from_remote
+grep -qx -- '--yes' "$SB/ran" && ok "self-update 以 --yes 运行" || bad "self-update 参数"
+rm -f "$SB/ran"
+fake_inst "$SB/i_b.sh" 9.9.9 "$SB/ran"; echo 'echo tampered' >>"$SB/i_b.sh"
+trc "self-update 同版本内容不同 → 1, 不运行" 1 run_installer_from_remote
+[ ! -e "$SB/ran" ] && ok "self-update 被拒绝时没有运行脚本" || bad "self-update 被拒绝后仍运行"
+fake_inst "$SB/i_b.sh" 9.9.8 "$SB/ran"
+t "self-update 版本不同 → 运行最高版" run_installer_from_remote
+[ "$(wc -l <"$SB/ran")" = 1 ] && ok "self-update 只运行了一份" || bad "self-update 运行次数"
+rm -f "$SB/ran"
+printf '<html>error page</html>' >"$SB/i_b.sh"
+t "self-update 镜像返回网页 → 忽略该镜像" run_installer_from_remote
+[ "$(wc -l <"$SB/ran")" = 1 ] && ok "self-update 网页镜像未被运行" || bad "self-update 网页镜像"
+rm -f "$SB/ran"
+INSTALLER_URLS=("file://$SB/i_b.sh")
+trc "self-update 只有网页可取 → 1" 1 run_installer_from_remote
+
+# ---------- 被 source 时不安装 ----------
+# 这两个脚本能走到这里, 说明 source 它们没有触发安装/启动 (否则早就在这里失败了)
+ok "install.sh 与 wrapper 被 source 时只加载函数"
+
+echo "1..$N"
+[ "$FAILED" = 0 ] && echo "# all passed" || echo "# FAILED: $FAILED"
+[ "$FAILED" = 0 ]

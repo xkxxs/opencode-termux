@@ -141,10 +141,21 @@ bash <(curl -fsSL …/install.sh) --uninstall  # 卸载
 完全关闭用 `OPENCODE_NO_AUTO_UPDATE=1 opencode`。
 
 每次更新前会把当前版本保留为 `opencode.last-good`（连同 `.version.last-good` /
-`.mode.last-good` / `opencode.orig.last-good`）；换入后自动跑 `--version` 和 `run --help` 两道离线检查，
+`.mode.last-good`）；换入后自动跑 `--version` 和 `run --help` 两道离线检查，
 任一失败就回滚，不会留下“装好了但跑不起来”的版本。手动回滚：`opencode --rollback`。
-回滚时未打补丁的 `opencode.orig` 会一起还原，所以 proot DNS 降级路径也不会跑回被回滚掉的新版。
 同一时间只保留 **一份** 上一版（N-1），每次更新覆盖，不会越攒越多。
+
+`~/.local/opencode` 里的二进制每份约 265MB，目前保留这些：
+
+| 文件 | 用途 | 什么时候留 |
+|---|---|---|
+| `opencode` | 当前运行的版本（已打补丁） | 总是 |
+| `opencode.last-good` | 上一版，供回滚 | 总是 |
+| `opencode.orig` | 未打补丁的原件：重新打补丁的源文件；proot DNS 模式下实际运行它 | 总是 |
+| `opencode.orig.last-good` | 上一版的原件，只在 proot DNS 模式回滚时用来还原 `opencode.orig` | **仅 proot DNS 模式** |
+
+所以有存储权限的设备（sdcard 模式）占约 3×265MB ≈ 800MB，没有存储权限的设备（proot DNS 模式）
+多一份 ≈ 1.06GB。权限恢复后再次更新时，多余的 `opencode.orig.last-good` 会被自动清掉。
 
 ### 存储权限不可用时（DNS 自动降级）
 

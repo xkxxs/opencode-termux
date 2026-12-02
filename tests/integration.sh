@@ -71,6 +71,22 @@ t "opencode models 能取到模型列表" bash -c '
     [ "$(timeout 90 opencode models 2>/dev/null | wc -l)" -ge 3 ]
 '
 
+# 4) DNS 模式决定要不要留 .orig.last-good (265MB): 只有 proot DNS 模式 (运行未打补丁的 .orig)
+#    的回滚才用得到它。用 OPENCODE_DNS_MODE 强制切换, 不依赖真实的权限变化
+[ ! -e "$OPENCODE_DIR/opencode.orig.last-good" ] \
+    && ok "sdcard 模式: 不留 opencode.orig.last-good" || bad "sdcard 模式下仍有 opencode.orig.last-good"
+t "proot DNS 模式下 opencode update --force" env OPENCODE_DNS_MODE=proot opencode update --force
+[ -f "$OPENCODE_DIR/opencode.orig.last-good" ] && cmp -s "$OPENCODE_DIR/opencode.orig" "$OPENCODE_DIR/opencode.orig.last-good" \
+    && ok "proot 模式: 留下 opencode.orig.last-good" || bad "proot 模式下缺少 opencode.orig.last-good"
+printf 'tampered\n' >>"$OPENCODE_DIR/opencode.orig"
+t "proot DNS 模式下 opencode --rollback" env OPENCODE_DNS_MODE=proot opencode --rollback
+[ "$(sha256sum <"$OPENCODE_DIR/opencode.orig")" = "$(sha256sum <"$OPENCODE_DIR/opencode.orig.last-good")" ] \
+    && ok "proot 模式回滚: .orig 跟着还原" || bad "回滚后 .orig 没有还原"
+t "sdcard 模式下再更新 (应清掉那份副本)" opencode update --force
+[ ! -e "$OPENCODE_DIR/opencode.orig.last-good" ] \
+    && ok "回到 sdcard 模式: opencode.orig.last-good 被清掉" || bad "sdcard 模式下副本仍在"
+[ "$(ver)" = "$LATEST" ] && ok "结束时仍是 $LATEST" || bad "结束时版本: $(ver)"
+
 echo "1..$N"
 [ "$FAILED" = 0 ] && echo "# all passed" || echo "# FAILED: $FAILED"
 [ "$FAILED" = 0 ]

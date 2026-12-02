@@ -20,11 +20,27 @@ source "$ROOT/install.sh"
 # 抽出生成的 wrapper, 同样只加载函数
 awk '/^    cat > "\$WRAPPER_PATH" << .WRAPPER_EOF.$/{f=1;next} /^WRAPPER_EOF$/{f=0} f' \
     "$ROOT/install.sh" >"$SB/wrapper.sh"
+# 安装器自己那份 backup_last_good: sdcard 模式不留 .orig.last-good, 旧的一份也清掉
+B="$HOME/.local/opencode"; mkdir -p "$B"
+printf 'BIN-old' >"$B/opencode"; printf 'ORIG-old' >"$B/opencode.orig"; printf 'STALE' >"$B/opencode.orig.last-good"
+echo 1.0 >"$B/.version"; echo native >"$B/.mode"
+backup_last_good sdcard
+[ ! -e "$B/opencode.orig.last-good" ] && [ "$(cat "$B/opencode.last-good")" = BIN-old ] \
+    && ok "安装器 backup_last_good sdcard: 不留 .orig.last-good" || bad "安装器 backup_last_good sdcard"
 # shellcheck source=/dev/null
 source "$SB/wrapper.sh"
 # wrapper 顶部带 set -euo pipefail, 会在测试脚本里"任何一步非零就退出", 关掉 -e
 set +e
 if [ -f "$REAL_CERT" ]; then export SSL_CERT_FILE="$REAL_CERT"; else unset SSL_CERT_FILE; fi
+
+# ---------- 安装器与 wrapper 之间的"同名函数"必须一字不差 ----------
+# wrapper 是安装器里内嵌的一段独立脚本, 有一批函数两边各有一份。两份一旦悄悄走样,
+# 就会出现"安装时一个行为、更新时另一个行为"。这里逐个比对函数体。
+fn_body() { awk -v f="$2" '$0 ~ "^"f"\\(\\) \\{$" {on=1} on {print} on && /^\}$/ {exit}' "$1"; }
+for f in backup_last_good sha512_b64 verify_integrity npm_dist_meta pick_consistent_copy fallback_tarball_urls; do
+    [ "$(fn_body "$ROOT/install.sh" "$f")" = "$(fn_body "$SB/wrapper.sh" "$f")" ] \
+        && ok "安装器与 wrapper 的 $f 一致" || bad "安装器与 wrapper 的 $f 不一致"
+done
 
 N=0; FAILED=0
 ok()   { N=$((N + 1)); echo "ok $N - $*"; }
@@ -112,21 +128,21 @@ mkdir -p "$SB/apk/a" "$SB/apk/b" "$SB/apk/c" "$SB/apk/d"
 printf 'GOOD' >"$SB/apk/a/fakepkg-1.0.apk"; cp "$SB/apk/a/fakepkg-1.0.apk" "$SB/apk/b/"
 printf 'EVIL' >"$SB/apk/c/fakepkg-1.0.apk"
 apk_out() { rm -f "$SB/f.apk" "$SB"/f.apk.[0-9]*; ( alpine_fetch_apk "$FIDX" fakepkg "$SB/f.apk" ) >/dev/null 2>&1 && [ "$(cat "$SB/f.apk")" = GOOD ]; }
-A="file://$SB/apk/a"; B="file://$SB/apk/b"; C="file://$SB/apk/c"; D="file://$SB/apk/d"
-ALPINE_BASE="$A"; ALPINE_MIRRORS=("$A" "$B")
+MA="file://$SB/apk/a"; MB="file://$SB/apk/b"; MC="file://$SB/apk/c"; MD="file://$SB/apk/d"
+ALPINE_BASE="$MA"; ALPINE_MIRRORS=("$MA" "$MB")
 t "alpine_fetch_apk 两镜像一致 → 采用" apk_out
-ALPINE_BASE="$A"; ALPINE_MIRRORS=("$A" "$B" "$C")
+ALPINE_BASE="$MA"; ALPINE_MIRRORS=("$MA" "$MB" "$MC")
 t "alpine_fetch_apk 三份里两份相同 → 采用多数派 (坏镜像在后)" apk_out
-ALPINE_BASE="$C"; ALPINE_MIRRORS=("$A" "$B" "$C")
+ALPINE_BASE="$MC"; ALPINE_MIRRORS=("$MA" "$MB" "$MC")
 t "alpine_fetch_apk 坏镜像排在第一 → 仍采用多数派" apk_out
-ALPINE_BASE="$A"; ALPINE_MIRRORS=("$A" "$D")
+ALPINE_BASE="$MA"; ALPINE_MIRRORS=("$MA" "$MD")
 t "alpine_fetch_apk 只有一个镜像可达 → 采用仅有的一份" apk_out
 [ -z "$(ls "$SB"/f.apk.[0-9]* 2>/dev/null)" ] && ok "alpine_fetch_apk 成功后不留临时副本" || bad "alpine_fetch_apk 临时副本"
 printf 'X' >"$SB/apk/b/fakepkg-1.0.apk"
-ALPINE_BASE="$A"; ALPINE_MIRRORS=("$A" "$B" "$C")
+ALPINE_BASE="$MA"; ALPINE_MIRRORS=("$MA" "$MB" "$MC")
 trc "alpine_fetch_apk 三份各不相同 → 1" 1 alpine_fetch_apk "$FIDX" fakepkg "$SB/f.apk"
 [ -z "$(ls "$SB"/f.apk.[0-9]* 2>/dev/null)" ] && ok "alpine_fetch_apk 放弃后不留临时副本" || bad "alpine_fetch_apk 放弃后残留"
-ALPINE_BASE="$D"; ALPINE_MIRRORS=("$D")
+ALPINE_BASE="$MD"; ALPINE_MIRRORS=("$MD")
 trc "alpine_fetch_apk 全部镜像都取不到 → 1" 1 alpine_fetch_apk "$FIDX" fakepkg "$SB/f.apk"
 ALPINE_BASE=""; ALPINE_MIRRORS=()
 
@@ -181,6 +197,22 @@ t "self-update 镜像返回网页 → 忽略该镜像" run_installer_from_remote
 rm -f "$SB/ran"
 INSTALLER_URLS=("file://$SB/i_b.sh")
 trc "self-update 只有网页可取 → 1" 1 run_installer_from_remote
+
+# ---------- last-good 备份与回滚: 仅 proot DNS 模式保留 .orig.last-good ----------
+# (上面的沙箱文件: opencode=BIN-old, .orig=ORIG-old, .version=1.0)
+backup_last_good proot
+[ "$(cat "$B/opencode.orig.last-good")" = ORIG-old ] \
+    && ok "proot 模式: 留下 .orig.last-good" || bad "proot 模式未留 .orig.last-good"
+printf 'ORIG-new' >"$B/opencode.orig"; printf 'BIN-new' >"$B/opencode"
+t "restore_last_good 回滚成功" restore_last_good
+[ "$(cat "$B/opencode")" = BIN-old ] && [ "$(cat "$B/opencode.orig")" = ORIG-old ] \
+    && ok "回滚后二进制与 .orig 都回到上一版" || bad "回滚内容: $(cat "$B/opencode") / $(cat "$B/opencode.orig")"
+printf 'ORIG-new' >"$B/opencode.orig"; rm -f "$B/opencode.orig.last-good"
+out="$(restore_last_good 2>&1)"; [ "$(cat "$B/opencode.orig")" = ORIG-new ] && ! printf '%s' "$out" | grep -q '缺少' \
+    && ok "sdcard 模式缺少 .orig.last-good: 回滚照常, 不告警" || bad "sdcard 回滚输出: $out"
+printf 'ORIG-new' >"$B/opencode.orig"
+out="$(OPENCODE_DNS_MODE=proot restore_last_good 2>&1)"
+printf '%s' "$out" | grep -q '缺少' && ok "proot 模式缺少 .orig.last-good: 提示" || bad "proot 回滚输出: $out"
 
 # ---------- 被 source 时不安装 ----------
 # 这两个脚本能走到这里, 说明 source 它们没有触发安装/启动 (否则早就在这里失败了)

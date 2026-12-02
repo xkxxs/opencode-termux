@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.03.1"
+SCRIPT_VERSION="2026.12.03.2"
 # 本次安装选定的 DNS 模式: sdcard (默认) / proot (无存储权限)
 DNS_MODE_DEFAULT="sdcard"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
@@ -704,6 +704,27 @@ install_dns53() {
     if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
 }
 
+# 换入新版本之前, 把当前的二进制 / 版本号 / 运行模式存成 last-good (供回滚)。
+# $1 = 当前的 DNS 模式 (sdcard|proot): 未打补丁的 .orig 只在 proot DNS 模式下运行,
+# 那时回滚才需要把上一版的 .orig 一起还原 (否则降级路径仍跑被回滚掉的新版)。
+# sdcard 模式下这份副本只写不读, 不留 —— 二进制 265MB, 以前留下的也顺手清掉。
+backup_last_good() {
+    [ -f "$REAL_BIN" ] || return 0
+    cp -f "$REAL_BIN" "$REAL_BIN.last-good" 2>/dev/null || true
+    chmod +x "$REAL_BIN.last-good" 2>/dev/null || true
+    if [ "$1" = "proot" ] && [ -f "$REAL_BIN.orig" ]; then
+        cp -f "$REAL_BIN.orig" "$REAL_BIN.orig.last-good" 2>/dev/null || true
+    else
+        rm -f "$REAL_BIN.orig.last-good"
+    fi
+    if [ -f "$VERSION_FILE" ]; then
+        cp -f "$VERSION_FILE" "$VERSION_FILE.last-good" 2>/dev/null || true
+    fi
+    if [ -f "$MODE_FILE" ]; then
+        cp -f "$MODE_FILE" "$MODE_FILE.last-good" 2>/dev/null || true
+    fi
+}
+
 # ---------- 安装官方 OpenCode ----------
 install_opencode() {
     info "查询最新版本 (opencode.ai API, npm 兜底)…"
@@ -711,6 +732,10 @@ install_opencode() {
     version=$(oc_latest_version) || true
     [ -n "$version" ] || fail "无法获取最新版本 (网络问题?)"
     info "最新版本: $version"
+
+    # sdcard 模式用不到 .orig.last-good (见 backup_last_good); 即使已是最新版、跳过下载,
+    # 也把旧版安装器留下的那份清掉
+    [ "$DNS_MODE_DEFAULT" = "proot" ] || rm -f "$REAL_BIN.orig.last-good"
 
     # 私有 loader + DNS shim 每次安装都确认一遍 (自愈: 文件被删/系统升级后可恢复)。
     # 无存储权限走 proot 降级时不需要私有 loader (proot 直接绑定 resolv.conf)。
@@ -791,22 +816,8 @@ install_opencode() {
     fi
 
     mkdir -p "$OPENCODE_DIR"
-    # 重装/升级时保留上一版, 供 opencode --rollback 使用。
-    # 未打补丁的 .orig 也要一起存: 回滚后 proot DNS 降级跑的是 .orig,
-    # 只回滚二进制会让它停留在新版上 (回滚只回滚一半)。
-    if [ -f "$REAL_BIN" ]; then
-        cp -f "$REAL_BIN" "$REAL_BIN.last-good" 2>/dev/null || true
-        chmod +x "$REAL_BIN.last-good" 2>/dev/null || true
-        if [ -f "$REAL_BIN.orig" ]; then
-            cp -f "$REAL_BIN.orig" "$REAL_BIN.orig.last-good" 2>/dev/null || true
-        fi
-        if [ -f "$VERSION_FILE" ]; then
-            cp -f "$VERSION_FILE" "$VERSION_FILE.last-good" 2>/dev/null || true
-        fi
-        if [ -f "$MODE_FILE" ]; then
-            cp -f "$MODE_FILE" "$MODE_FILE.last-good" 2>/dev/null || true
-        fi
-    fi
+    # 重装/升级时把当前版本存成 last-good, 供 opencode --rollback 使用
+    backup_last_good "$DNS_MODE_DEFAULT"
     mv -f "$new_bin" "$REAL_BIN"
     chmod +x "$REAL_BIN"
     # 保留未打补丁的原件: 自愈 / 后续 update 需要
@@ -1529,20 +1540,46 @@ patch_and_verify() {
     return 1
 }
 
+# 当前生效的 DNS 模式: 跟随 OPENCODE_DNS_MODE, auto 时按存储权限探测 (与启动时判定一致)。
+# `opencode update` / `--rollback` 这两个子命令不经过启动流程的 apply_dns_mode, 所以现问。
+dns_mode_now() { resolve_dns_mode; }
+
+# 换入新版本之前, 把当前的二进制 / 版本号 / 运行模式存成 last-good (供回滚)。
+# $1 = 当前的 DNS 模式 (sdcard|proot): 未打补丁的 .orig 只在 proot DNS 模式下运行,
+# 那时回滚才需要把上一版的 .orig 一起还原 (否则降级路径仍跑被回滚掉的新版)。
+# sdcard 模式下这份副本只写不读, 不留 —— 二进制 265MB, 以前留下的也顺手清掉。
+backup_last_good() {
+    [ -f "$REAL_BIN" ] || return 0
+    cp -f "$REAL_BIN" "$REAL_BIN.last-good" 2>/dev/null || true
+    chmod +x "$REAL_BIN.last-good" 2>/dev/null || true
+    if [ "$1" = "proot" ] && [ -f "$REAL_BIN.orig" ]; then
+        cp -f "$REAL_BIN.orig" "$REAL_BIN.orig.last-good" 2>/dev/null || true
+    else
+        rm -f "$REAL_BIN.orig.last-good"
+    fi
+    if [ -f "$VERSION_FILE" ]; then
+        cp -f "$VERSION_FILE" "$VERSION_FILE.last-good" 2>/dev/null || true
+    fi
+    if [ -f "$MODE_FILE" ]; then
+        cp -f "$MODE_FILE" "$MODE_FILE.last-good" 2>/dev/null || true
+    fi
+}
+
 # 回滚到上一次成功安装的二进制 (smoke gate 失败或手动 --rollback)。
 restore_last_good() {
     [ -f "$REAL_BIN.last-good" ] || return 1
     cp -f "$REAL_BIN.last-good" "$REAL_BIN" || return 1
     chmod +x "$REAL_BIN"
     # 未打补丁的原件必须跟着回滚: proot DNS 降级跑的是 .orig,
-    # 不同步就会"二进制回到旧版、降级路径还在跑刚被回滚的新版"
+    # 不同步就会"二进制回到旧版、降级路径还在跑刚被回滚的新版"。
+    # sdcard 模式不留 .orig.last-good (见 backup_last_good), 那里用不到, 不必提示。
     if [ -f "$REAL_BIN.orig.last-good" ]; then
         if cp -f "$REAL_BIN.orig.last-good" "$REAL_BIN.orig" 2>/dev/null; then
             chmod +x "$REAL_BIN.orig" 2>/dev/null || true
         else
             echo "!! 还原 $REAL_BIN.orig 失败, proot DNS 模式可能仍在跑新版" >&2
         fi
-    elif [ -f "$REAL_BIN.orig" ]; then
+    elif [ "$(dns_mode_now)" = "proot" ] && [ -f "$REAL_BIN.orig" ]; then
         echo "!! 缺少 $REAL_BIN.orig.last-good, 无法同步未打补丁原件" >&2
         echo "   proot DNS 模式可能仍在跑新版; 可执行 opencode update --force 重新下载" >&2
     fi
@@ -1609,19 +1646,7 @@ do_update() {
     # 换入前保存上一版, 供 smoke gate 失败时回滚。
     # 注意顺序: 必须先备份旧 .orig, 再写新 .orig —— 否则 smoke 失败回滚后
     # proot DNS 降级仍会跑那个已被判定为坏的新版 (只回滚一半)。
-    if [ -f "$REAL_BIN" ]; then
-        cp -f "$REAL_BIN" "$REAL_BIN.last-good" 2>/dev/null || true
-        chmod +x "$REAL_BIN.last-good" 2>/dev/null || true
-        if [ -f "$REAL_BIN.orig" ]; then
-            cp -f "$REAL_BIN.orig" "$REAL_BIN.orig.last-good" 2>/dev/null || true
-        fi
-        if [ -f "$VERSION_FILE" ]; then
-            cp -f "$VERSION_FILE" "$VERSION_FILE.last-good" 2>/dev/null || true
-        fi
-        if [ -f "$MODE_FILE" ]; then
-            cp -f "$MODE_FILE" "$MODE_FILE.last-good" 2>/dev/null || true
-        fi
-    fi
+    backup_last_good "$(dns_mode_now)"
 
     # 旧版已备份, 这里才覆盖 .orig (自愈 / 重新打补丁 / proot 降级都用它)
     cp -f "$TMP/opencode.orig" "$REAL_BIN.orig" 2>/dev/null || true

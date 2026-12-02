@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.03.6"
+SCRIPT_VERSION="2026.12.03.7"
 # 本次安装选定的 DNS 模式: sdcard (默认) / proot (无存储权限)
 DNS_MODE_DEFAULT="sdcard"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
@@ -49,6 +49,10 @@ WRAPPER_PATH="$HOME_DIR/.local/bin/opencode"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
 INTERP="$PREFIX/lib/ld-musl-aarch64.so.1"
 RPATH="$PREFIX/lib/musl"
+# 临时目录的根: 优先 $TMPDIR (Termux 总会设置), 否则 $PREFIX/tmp —— 后者不一定存在,
+# 得先建出来, 否则下面所有 mktemp 都会失败
+TMP_BASE="${TMPDIR:-$PREFIX/tmp}"
+mkdir -p "$TMP_BASE" 2>/dev/null || true
 # 私有 loader 副本: 唯一目的是把编译死的 "/etc/resolv.conf" 原地改成
 # /sdcard/.oc-resolv (Android 上无 root 唯一够短的可写路径)。系统 loader 不动。
 MUSL_LOADER="$OPENCODE_DIR/ld-musl-aarch64.so.1"
@@ -335,7 +339,7 @@ fix_mirror() {
     )
 
     local work entry name url code ts age t1 t2 t i cut
-    work=$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/mirror.XXXXXX")
+    work=$(mktemp -d "$TMP_BASE/mirror.XXXXXX")
     # shellcheck disable=SC2064
     trap "rm -rf '$work'" RETURN
 
@@ -571,7 +575,7 @@ install_musl_libs() {
     fi
 
     local work idx
-    work=$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/musl.XXXXXX")
+    work=$(mktemp -d "$TMP_BASE/musl.XXXXXX")
     idx="$work/APKINDEX.tar.gz"
     alpine_select_mirror "$idx"
 
@@ -651,7 +655,7 @@ fetch_dns53_payload() {
     local dst="$1" base f d i all
     local work choice="" rc=0 k
     local -a VERS=() SHAS=() DIRS=()
-    work="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/dns53-src.XXXXXX")" || return 1
+    work="$(mktemp -d "$TMP_BASE/dns53-src.XXXXXX")" || return 1
     i=0
     for base in "${DNS53_RAW_BASES[@]}"; do
         d="$work/$i"; i=$((i + 1)); all=1
@@ -686,7 +690,7 @@ install_dns53() {
         src="$SCRIPT_DIR/dns53"
         info "dns53 组件: 使用本地仓库 dns53/"
     else
-        tmp="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/dns53.XXXXXX")" || tmp=""
+        tmp="$(mktemp -d "$TMP_BASE/dns53.XXXXXX")" || tmp=""
         if [ -n "$tmp" ] && fetch_dns53_payload "$tmp"; then
             src="$tmp"
             info "dns53 组件: 已从仓库下载"
@@ -766,7 +770,7 @@ install_opencode() {
     fi
 
     local work
-    work=$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/opencode.XXXXXX")
+    work=$(mktemp -d "$TMP_BASE/opencode.XXXXXX")
     # 双引号: 路径在设置时立即展开成字面量。
     # 单引号版本会在函数返回时才求值, 而 RETURN trap 会泄漏到调用方
     # (调用方返回时再次触发), 那时 $work 已出作用域 → set -u 报 unbound variable。
@@ -965,6 +969,10 @@ esac
 INTERP="$PREFIX/lib/ld-musl-aarch64.so.1"
 RPATH="$PREFIX/lib/musl"
 MUSL_LIBS="$PREFIX/lib/musl"     # native 模式的 LD_LIBRARY_PATH
+# 临时目录的根: 优先 $TMPDIR (Termux 总会设置), 否则 $PREFIX/tmp —— 后者不一定存在,
+# 得先建出来, 否则下面的 mktemp 会失败
+TMP_BASE="${TMPDIR:-$PREFIX/tmp}"
+mkdir -p "$TMP_BASE" 2>/dev/null || true
 # DNS: musl 硬编码读 /etc/resolv.conf, Android 上该文件不存在 → 解析回退
 # 127.0.0.1:53 并超时。无 root 造不出 /etc/resolv.conf, 于是用一份私有
 # loader 副本, 把内部硬编码的路径就地改写成 $RESOLV_SHIM (详见 ensure_musl_loader)。
@@ -1454,7 +1462,7 @@ run_installer_from_remote() {
     local url bust ver file work rc=0 choice="" n=0 k
     local -a VERS=() SHAS=() FILES=()
     bust="$(date +%s)"
-    work="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/opencode-installer.XXXXXX")" || return 1
+    work="$(mktemp -d "$TMP_BASE/opencode-installer.XXXXXX")" || return 1
     # 双引号立即展开路径, 避免 RETURN trap 泄漏到调用方后 $work 未绑定
     # shellcheck disable=SC2064  # 必须双引号: 路径要现在就展开 (原因见上方注释)
     trap "rm -rf '$work'" RETURN

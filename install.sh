@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.03.5"
+SCRIPT_VERSION="2026.12.03.6"
 # 本次安装选定的 DNS 模式: sdcard (默认) / proot (无存储权限)
 DNS_MODE_DEFAULT="sdcard"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
@@ -193,7 +193,8 @@ fallback_tarball_urls() {
 sha512_b64() {
     local hex
     hex="$(sha512sum "$1")" || return 1
-    printf "$(printf '%s' "${hex%% *}" | sed 's/../\\x&/g')" | base64 | tr -d '\n'
+    # shellcheck disable=SC2059  # 格式串就是数据: 把十六进制转成 \xHH 转义交给 printf
+        printf "$(printf '%s' "${hex%% *}" | sed 's/../\\x&/g')" | base64 | tr -d '\n'
 }
 
 # $1=文件 $2=期望值 (sha512-<base64>, 来自 registry 的 dist.integrity) → 一致返回 0。
@@ -769,6 +770,7 @@ install_opencode() {
     # 双引号: 路径在设置时立即展开成字面量。
     # 单引号版本会在函数返回时才求值, 而 RETURN trap 会泄漏到调用方
     # (调用方返回时再次触发), 那时 $work 已出作用域 → set -u 报 unbound variable。
+    # shellcheck disable=SC2064  # 必须双引号: 路径要现在就展开 (原因见上方注释)
     trap "rm -rf '$work'" RETURN
     info "下载 $NPM_PKG v$version (约 130MB 包 / 265MB 二进制)…"
     if ! download_tgz "$version" "$work/cli.tgz"; then
@@ -846,6 +848,7 @@ ensure_path_rc() {
         [ -e "$rc" ] || : > "$rc"
         if ! grep -q '\.local/bin' "$rc" 2>/dev/null; then
             echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$rc"
+            # shellcheck disable=SC2088  # 这里的 ~ 是给用户看的字面文本
             info "~/.local/bin 已加入 PATH ($rc)"
         fi
     done
@@ -1046,7 +1049,8 @@ fallback_tarball_urls() {
 sha512_b64() {
     local hex
     hex="$(sha512sum "$1")" || return 1
-    printf "$(printf '%s' "${hex%% *}" | sed 's/../\\x&/g')" | base64 | tr -d '\n'
+    # shellcheck disable=SC2059  # 格式串就是数据: 把十六进制转成 \xHH 转义交给 printf
+        printf "$(printf '%s' "${hex%% *}" | sed 's/../\\x&/g')" | base64 | tr -d '\n'
 }
 
 # $1=文件 $2=期望值 (sha512-<base64>, 来自 registry 的 dist.integrity) → 一致返回 0。
@@ -1084,7 +1088,7 @@ npm_dist_meta() {
 #   gzip 完整性挡不住被改过的包, 所以对照 registry 的 dist.integrity)
 download_asset() {
     local ver="$1" out="$2"
-    local meta="" url="" alt="" u="" integ="" x="" urls=()
+    local meta="" url="" alt="" u="" integ="" urls=()
     meta="$(npm_dist_meta "$ver")" || { echo "!! 取不到 $NPM_PKG@$ver 的完整性信息 (npm 与各 registry 均不可用)" >&2; return 1; }
     IFS=$'\t' read -r url integ <<< "$meta"
     if [ -n "$url" ]; then
@@ -1192,6 +1196,7 @@ ensure_storage_access() {
     fi
     mkdir -p "$BIN_DIR" 2>/dev/null && : >"$mark" 2>/dev/null
     echo "!! 存储权限未授予 → musl 读不到 DNS 配置, 联网会超时。" >&2
+    # shellcheck disable=SC1111  # 中文引号是给用户看的
     echo "   请在手机上点“允许”(App 需在前台), 或手动执行: termux-setup-storage" >&2
     return 1
 }
@@ -1451,6 +1456,7 @@ run_installer_from_remote() {
     bust="$(date +%s)"
     work="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/opencode-installer.XXXXXX")" || return 1
     # 双引号立即展开路径, 避免 RETURN trap 泄漏到调用方后 $work 未绑定
+    # shellcheck disable=SC2064  # 必须双引号: 路径要现在就展开 (原因见上方注释)
     trap "rm -rf '$work'" RETURN
     for url in "${INSTALLER_URLS[@]}"; do
         url="${url/__TS__/$bust}"
@@ -1567,6 +1573,7 @@ do_update() {
     local TMP
     TMP="$(mktemp -d "${TMPDIR:-$HOME}/.opencode-update.XXXXXX")" || return 1
     # 同上: 双引号立即展开路径, 避免 RETURN trap 泄漏到调用方后 $TMP 未绑定
+    # shellcheck disable=SC2064  # 必须双引号: 路径要现在就展开 (原因见上方注释)
     trap "rm -rf '$TMP'" RETURN
     if ! download_asset "$VERSION" "$TMP/cli.tgz"; then
         echo "!! 下载失败(npm 与各镜像均不可用)" >&2
@@ -1956,6 +1963,7 @@ ensure_storage_permission() {
         warn "  请手动允许 Termux 存储权限, 或运行: termux-setup-storage"
         return 1
     fi
+    # shellcheck disable=SC1111  # 中文引号是给用户看的
     info "需要存储权限 (DNS 配置放在 /sdcard/.oc-resolv), 请在手机上点“允许”…"
     printf 'y\n' | termux-setup-storage >/dev/null 2>&1 || true
     for i in $(seq 1 60); do

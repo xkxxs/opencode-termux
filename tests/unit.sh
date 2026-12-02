@@ -4,6 +4,8 @@
 # 需要联网的用例只下很小的元数据/索引; 大文件下载由 tests/integration.sh 在真机上验。
 #
 # 用法: bash tests/unit.sh
+# 这些数组/函数在被 source 的安装器和 wrapper 里用到, 在本文件里只赋值不读取
+# shellcheck disable=SC2034
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SB="$(mktemp -d "${TMPDIR:-/tmp}/oc-unit.XXXXXX")"
@@ -208,7 +210,7 @@ t "restore_last_good 回滚成功" restore_last_good
 [ "$(cat "$B/opencode")" = BIN-old ] && [ "$(cat "$B/opencode.orig")" = ORIG-old ] \
     && ok "回滚后二进制与 .orig 都回到上一版" || bad "回滚内容: $(cat "$B/opencode") / $(cat "$B/opencode.orig")"
 printf 'ORIG-new' >"$B/opencode.orig"; rm -f "$B/opencode.orig.last-good"
-out="$(restore_last_good 2>&1)"; [ "$(cat "$B/opencode.orig")" = ORIG-new ] && ! printf '%s' "$out" | grep -q '缺少' \
+out="$(OPENCODE_DNS_MODE=sdcard restore_last_good 2>&1)"; [ "$(cat "$B/opencode.orig")" = ORIG-new ] && ! printf '%s' "$out" | grep -q '缺少' \
     && ok "sdcard 模式缺少 .orig.last-good: 回滚照常, 不告警" || bad "sdcard 回滚输出: $out"
 printf 'ORIG-new' >"$B/opencode.orig"
 out="$(OPENCODE_DNS_MODE=proot restore_last_good 2>&1)"
@@ -261,7 +263,7 @@ command -v install_glibc_patchelf >/dev/null && bad "glibc patchelf 分支应已
 if command -v node >/dev/null 2>&1; then
     D53="$SB/dns53t"; mkdir -p "$D53"; P=$((20000 + RANDOM % 20000))
     DNS53_DIR="$D53" DNS53_PORT="$P" node "$ROOT/dns53/dns53.js" & D53PID=$!
-    for i in $(seq 1 50); do grep -q listening "$D53/logs/dns53.log" 2>/dev/null && break; sleep 0.1; done
+    for _ in $(seq 1 50); do grep -q listening "$D53/logs/dns53.log" 2>/dev/null && break; sleep 0.1; done
     grep -q "listening on 127.0.0.1:$P" "$D53/logs/dns53.log" 2>/dev/null && ok "dns53.js 能在指定端口启动" || bad "dns53.js 没能启动"
     out="$(DNS53_PORT="$P" timeout 10 node -e '
         const dgram = require("dgram"); const s = dgram.createSocket("udp4"); const port = +process.env.DNS53_PORT;

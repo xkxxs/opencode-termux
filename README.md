@@ -366,6 +366,29 @@ export ANTHROPIC_MODEL=deepseek-v4-flash
 | 架构服务 | 无 | 后台服务 (`serve --service`) / `--standalone` |
 | 仓库 | [OpenCodeV1-Termux](https://github.com/xkxxs/OpenCodeV1-Termux) | 本仓库 |
 
+## 开发与测试
+
+仓库结构:`install.sh` 是安装器,里面内嵌了生成的 wrapper(`opencode` 命令)和 `opencode-shared`;
+`dns53/` 是独立的 DNS 组件;`tests/` 是测试。
+
+```bash
+bash tests/lint.sh          # 语法检查 + ShellCheck (没装 shellcheck 时只查语法: pkg install shellcheck)
+bash tests/unit.sh          # 单元测试: 全程在临时目录里跑, 不碰真实安装; 需要联网 (npm / Alpine 的元数据)
+bash tests/integration.sh   # 集成测试: 在真机上跑完整安装器 —— 会改动这台机器上真实的安装, 只在测试机上跑
+```
+
+GitHub Actions 在每次 push 和 PR 时跑前两个。集成测试需要人工在有 Termux 的设备上跑:
+
+| 环境变量 | 作用 |
+|---|---|
+| `OC_TEST_STANDALONE=1` | 先把 `install.sh` 单独拷到空目录再跑 (走"从镜像下载 dns53"的路径) |
+| `OC_TEST_FULL=1` | 首步用交互模式 (含换源 + `pkg upgrade`), 默认用 `--yes` |
+
+装了 proot 的机器会多测两条 proot 路径 (DNS 降级模式、proot-bind 运行模式)。
+
+改了 `install.sh` 记得同步递增它开头的 `SCRIPT_VERSION` 和仓库根目录的 `VERSION`;
+改了 `dns53/` 下的文件记得递增 `dns53/VERSION`。
+
 ## 许可证
 
-MIT
+MIT,见 [LICENSE](LICENSE)。

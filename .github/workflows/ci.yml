@@ -3,6 +3,7 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:   # 也能在 Actions 页面上手动点 "Run workflow"
 
 jobs:
   test:

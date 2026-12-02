@@ -214,6 +214,23 @@ printf 'ORIG-new' >"$B/opencode.orig"
 out="$(OPENCODE_DNS_MODE=proot restore_last_good 2>&1)"
 printf '%s' "$out" | grep -q '缺少' && ok "proot 模式缺少 .orig.last-good: 提示" || bad "proot 回滚输出: $out"
 
+# ---------- pkg / dpkg: resolv.conf 归属冲突 ----------
+# 本项目会写 $PREFIX/etc/resolv.conf, 升级到带 resolv-conf 包的版本时 dpkg 会停下来问;
+# stdin 不是终端时直接报错, 把包留在"已解包未配置"。所以装包一律带"保留现有文件"的选项
+pkg() { printf '%s\n' "$@" >"$SB/pkg.args"; }
+pkg_install proot
+grep -qx -- '-o' "$SB/pkg.args" && grep -Fx -- 'Dpkg::Options::=--force-confdef' "$SB/pkg.args" \
+    && grep -Fx -- 'Dpkg::Options::=--force-confold' "$SB/pkg.args" && grep -qx -- 'proot' "$SB/pkg.args" \
+    && ok "pkg_install 带上保留现有配置文件的 dpkg 选项" || bad "pkg_install 参数: $(tr '\n' ' ' <"$SB/pkg.args")"
+unset -f pkg
+dpkg() { return 0; }   # 没有卡住的包: --configure -a 不输出任何东西
+out="$(repair_dpkg)"; [ -z "$out" ] && ok "repair_dpkg: 没有卡住的包时静默" || bad "repair_dpkg 多余输出: $out"
+dpkg() { echo "Setting up resolv-conf (1.3-1) ..."; }
+out="$(repair_dpkg 2>&1)"
+printf '%s' "$out" | grep -q 'Setting up resolv-conf' && printf '%s' "$out" | grep -q '已补上' \
+    && ok "repair_dpkg: 补配置并把 dpkg 的输出转述出来" || bad "repair_dpkg 输出: $out"
+unset -f dpkg
+
 # ---------- 被 source 时不安装 ----------
 # 这两个脚本能走到这里, 说明 source 它们没有触发安装/启动 (否则早就在这里失败了)
 ok "install.sh 与 wrapper 被 source 时只加载函数"

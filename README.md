@@ -109,7 +109,9 @@ MIUI/HyperOS、ColorOS、OriginOS 等定制系统的入口名称不同，按上�
 | 步骤 | 说明 |
 |---|---|
 | 环境检查 | 仅支持 Termux + aarch64 |
+| 修复 dpkg | 把之前卡在“已解包未配置”的软件包补配置完(见下方 [pkg 卡在 resolv.conf](#常见问题));没有则什么都不做 |
 | 存储权限 | `termux-setup-storage` 两阶段请求(已在则跳过),DNS 配置需要 `/sdcard` 可写 |
+| 换源与升级 | 仅交互模式:探测各 Termux 镜像的新鲜度与速度,选一个写入 `sources.list`;然后 `pkg upgrade` 升级全部软件包(都带上“保留现有配置文件”的 dpkg 选项,不会停下来提问) |
 | 依赖安装 | `pkg install patchelf nodejs-lts curl`(不需要 sudo,也不需要 proot) |
 | musl 运行库 | 从 Alpine 获取 ld-musl + libstdc++ + libgcc (已存在则跳过) |
 | 私有 loader | 复制 `ld-musl-aarch64.so.1` 到 `~/.local/opencode/`,把 `/etc/resolv.conf` 改写成 `/sdcard/.oc-resolv` |
@@ -346,6 +348,7 @@ export ANTHROPIC_MODEL=deepseek-v4-flash
 | V1 的会话历史 | V2 会迁移 V1 数据 | 默认共用 `~/.local/share/opencode`,升级后历史仍在 |
 | 装了以后当前会话仍提示 `opencode: command not found` | 当前 shell 还没读到新的 `.bashrc` (仅切后台不算新会话) | 正常安装已建 `$PREFIX/bin/opencode` 软链, 应立即可用; 否则 `exec $SHELL -l` 或新开会话, 也可 `bash install.sh` 重跑补上链接 |
 | 拒绝存储权限后 `opencode` 联网超时 | 旧版只警告, 生成的 `/sdcard/.oc-resolv` 读不到 | 新版会自动切 proot 模式; 查看 `cat ~/.local/opencode/.dns-mode`, 或 `OPENCODE_DNS_MODE=proot opencode`; 授权后自动切回 |
+| 任何 `pkg install` 都报错,提到 `resolv.conf (Y/I/N/O/D/Z)` 或 `resolv-conf (--configure)` | 本项目会写 `$PREFIX/etc/resolv.conf`,而 Termux 的 `resolv-conf` 包也管这个文件。升级到带这个包的版本时 dpkg 会问“用谁的”;stdin 不是终端时直接报错,把包留在“已解包未配置” | 重跑安装脚本即可修复(开头的 `repair_dpkg` 步骤);或手动执行 `dpkg --force-confdef --force-confold --configure -a`。手动 `pkg upgrade` 时如果看到这个提问,选 `N`(保留现有文件) |
 
 ## V1 → V2
 

@@ -52,6 +52,9 @@ grep -qaF '/sdcard/.oc-resolv' "$OPENCODE_DIR/ld-musl-aarch64.so.1" \
 # 未打补丁的原件: interpreter 仍是官方的 /lib/ld-musl-aarch64.so.1
 [ "$(patchelf --print-interpreter "$OPENCODE_DIR/opencode.orig" 2>/dev/null)" = "/lib/ld-musl-aarch64.so.1" ] \
     && ok "opencode.orig 保持官方原样" || bad "opencode.orig 被改过"
+# 本项目写 $PREFIX/etc/resolv.conf, 会与 Termux 的 resolv-conf 包撞上, 升级时 dpkg 可能停在
+# "已解包未配置" (之后每次 pkg install 都卡住)。安装器应已把这种状态修好。
+[ -z "$(dpkg --audit 2>&1)" ] && ok "没有卡在半路的软件包 (dpkg --audit 干净)" || bad "dpkg --audit: $(dpkg --audit 2>&1 | head -5)"
 
 # 2) wrapper 的更新与回滚。
 # 强制更新会把"当前版本"存成 last-good, 所以这之后回滚只会在同一个版本内来回,

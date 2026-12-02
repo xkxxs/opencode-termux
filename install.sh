@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.03.2"
+SCRIPT_VERSION="2026.12.03.3"
 # 本次安装选定的 DNS 模式: sdcard (默认) / proot (无存储权限)
 DNS_MODE_DEFAULT="sdcard"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
@@ -278,13 +278,34 @@ download_tgz() {
     return 1
 }
 
+# ---------- dpkg / apt ----------
+# 本项目的 dns-bootstrap 会写 $PREFIX/etc/resolv.conf, 而 Termux 的 resolv-conf 包也管这个路径
+# (glib / c-ares 等升级时会把它顺带装上)。于是升级到带这个包的版本时, dpkg 会停下来问
+# "resolv.conf 用谁的":
+#   - 设了 DEBIAN_FRONTEND=noninteractive 也照样问 (Termux 的 dpkg 实测如此);
+#   - stdin 不是终端 (ssh / 自动化) 时直接报错退出, 把 resolv-conf 留在"已解包未配置",
+#     之后每次 pkg install 都会再卡在这里。
+# 所以本脚本里凡是会跑 dpkg 的命令都带上这两个选项: 静默保留现有文件。
+DPKG_KEEP=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+pkg_install() { pkg install -y "${DPKG_KEEP[@]}" "$@"; }
+
+# 把之前被卡住的包补配置完 (没有则什么都不做)。旧版安装器留下的正是这种状态。
+repair_dpkg() {
+    local out
+    out="$(dpkg --force-confdef --force-confold --configure -a 2>&1)" || true
+    if [ -n "$out" ]; then
+        info "有软件包之前没配置完 (多半是 resolv.conf 的归属问题), 已补上并保留了现有文件:"
+        printf '%s\n' "$out" | sed 's/^/    /'
+    fi
+}
+
 # ---------- 环境检查 ----------
 check_environment() {
     if [ "$(uname -o 2>/dev/null || true)" != "Android" ] && [ ! -x "$PREFIX/bin/pkg" ]; then
         fail "此脚本仅支持 Termux (Android)。普通 Linux 请直接: curl -fsSL https://opencode.ai/install | bash"
     fi
     [ "$(uname -m)" = "aarch64" ] || fail "仅支持 aarch64 (ARM64) 架构, 当前: $(uname -m)"
-    command -v curl >/dev/null || { info "安装 curl…"; pkg install -y curl; }
+    command -v curl >/dev/null || { info "安装 curl…"; pkg_install curl; }
     info "环境检查通过 (Termux aarch64)"
 }
 
@@ -421,7 +442,7 @@ fix_mirror() {
 upgrade_packages() {
     info "更新软件包索引并升级全部软件包…"
     info "提示: 全新 Termux 首次升级可能耗时数分钟 (下载量大), 请耐心等待, 不要打断"
-    if DEBIAN_FRONTEND=noninteractive pkg upgrade -y; then
+    if DEBIAN_FRONTEND=noninteractive pkg upgrade -y "${DPKG_KEEP[@]}"; then
         ok "软件包已是最新"
     else
         warn "pkg upgrade 未完全成功, 请稍后重试 (pkg upgrade -y)"
@@ -440,7 +461,7 @@ install_dependencies() {
     command -v curl >/dev/null || need+=(curl)
     if [ ${#need[@]} -gt 0 ]; then
         info "安装依赖: ${need[*]}"
-        pkg install -y "${need[@]}" || fail "依赖安装失败, 请先手动执行 pkg update && pkg upgrade"
+        pkg_install "${need[@]}" || fail "依赖安装失败, 请先手动执行 pkg update && pkg upgrade"
     else
         ok "依赖已就绪 (patchelf $(patchelf --version 2>/dev/null | grep -oE '[0-9.]+'), node $(node --version))"
     fi
@@ -450,7 +471,7 @@ install_dependencies() {
 ensure_proot() {
     command -v proot >/dev/null 2>&1 && return 0
     info "无存储权限 → 安装 proot 作为 DNS 降级路径…"
-    if pkg install -y proot >/dev/null 2>&1; then
+    if pkg_install proot >/dev/null 2>&1; then
         ok "proot 已安装"
         return 0
     fi
@@ -796,7 +817,7 @@ install_opencode() {
         info "二进制保持官方原样 (只把 interpreter 指回系统 loader), 由 proot 绑定运行库"
         if ! command -v proot >/dev/null 2>&1; then
             info "安装 proot…"
-            pkg install -y proot || true
+            pkg_install proot || true
         fi
         command -v proot >/dev/null 2>&1 \
             || fail "该兜底模式需要 proot, 但安装失败。请手动: pkg install proot"
@@ -1630,7 +1651,8 @@ do_update() {
         echo "!! 补丁后的二进制无法原生运行" >&2
         echo "==> 改用 proot 绑定运行库模式…" >&2
         if ! command -v proot >/dev/null 2>&1; then
-            pkg install -y proot >/dev/null 2>&1 || true
+            # dpkg 选项同 install.sh 的 DPKG_KEEP: 遇到被脚本改过的 resolv.conf 时保留现有文件, 不停下来问
+            pkg install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold proot >/dev/null 2>&1 || true
         fi
         if command -v proot >/dev/null 2>&1 && proot_bind_run "$TMP/opencode.orig" --version >/dev/null 2>&1; then
             mode=proot-bind
@@ -2022,6 +2044,8 @@ main() {
 
     info "opencode-termux 安装脚本 v$SCRIPT_VERSION — 仅支持 Termux aarch64"
     check_environment
+    # 先把之前卡住的包补配置完 (见 DPKG_KEEP 的说明), 否则下面的 pkg install / upgrade 都会再卡住
+    repair_dpkg
     STORAGE_OK=0
     if [ "$NONINTERACTIVE" = "1" ]; then
         info "非交互模式: 跳过 pkg upgrade / 镜像切换 / 存储权限弹窗"

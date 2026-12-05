@@ -41,6 +41,20 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xkxxs/opencode-termux/main/i
 
 </details>
 
+## 截图
+
+<p align="center">
+  <img src="docs/assets/tablet-chat.webp" alt="OpenCode 在 Android 平板上运行，连接 DeepSeek 与 MCP" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/assets/phone-welcome.webp" alt="OpenCode 在 Android 手机 Termux 中启动" width="23%">
+  &nbsp;&nbsp;
+  <img src="docs/assets/tablet-welcome.webp" alt="OpenCode TUI 欢迎界面与模型选择" width="74%">
+</p>
+
+手机竖屏 / 平板横屏，均为 Termux 原生运行，无 proot、无投屏。
+
 ## 它解决什么问题
 
 在 Android 上跑 OpenCode，坑几乎都不在 OpenCode 本身：

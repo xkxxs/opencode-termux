@@ -28,9 +28,8 @@ Termux 默认是 Bionic libc，没有 musl 运行环境，所以不能直接跑�
 
 本项目不改 OpenCode 源码，也不重新编译，只做三件事：
 
-1. 从 npm 取官方 musl 包（跟随你配置的 registry）。官方从 V1 起同时通过 GitHub Releases 和 npm 发布；
-   V2 早期（v2.3.1 之前）GitHub Releases 没有 V2 包，v2.3.1 起两者同步。本安装器仍以 npm 包为准，
-   以便复用 registry 镜像、`dist.integrity` 校验和版本元数据。
+1. 从 npm 取官方 musl 包（跟随你配置的 registry）。官方也通过 GitHub Releases 等渠道分发；
+   本安装器以 npm 为主，便于复用 registry 镜像、`dist.integrity` 校验和版本元数据。
 2. 用 `patchelf` **只改 interpreter**，指向 Alpine 的 `ld-musl-aarch64.so.1`；运行库通过 `LD_LIBRARY_PATH` 提供，**不写 rpath**。
 3. 复制一份私有 loader，把编译死的 `/etc/resolv.conf` 原地改写成 `/sdcard/.oc-resolv`；wrapper 每次启动同步 DNS 配置。
 
@@ -319,7 +318,6 @@ opencode --continue         # 同 -c
 
 | | V1 (已归档) | V2 (本仓库) |
 |---|---|---|
-| 官方分发 | GitHub Releases + npm | GitHub Releases（v2.3.1 起）+ npm |
 | 本安装器获取方式 | GitHub Releases | npm `@opencode/cli-linux-arm64-musl` |
 | 版本查询 | GitHub API | `opencode.ai/update/api/latest/cli/npm`（npm 兜底） |
 | 架构服务 | 无 | 后台服务 (`serve --service`) / `--standalone` |

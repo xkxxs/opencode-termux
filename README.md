@@ -221,10 +221,8 @@ MIUI/HyperOS、ColorOS、OriginOS 等定制系统的入口名称不同，按上�
 官方脚本为什么不能直接用、为什么不用 proot、下载校验怎么做、更新与回滚的完整流程，都在
 [架构文档](docs/ARCHITECTURE.md) 里。
 
-**关于分发方式**：OpenCode 从 V1 起就同时通过 **GitHub Releases** 和 **npm** 发布。
-V2 早期（v2.3.1 之前）GitHub Releases 还没有 V2 包，所以本安装器从 npm 获取最新版，
-也方便跟随你配置的 registry 和国内镜像；v2.3.1 起 GitHub Releases 也同步提供 V2，
-安装器仍以 npm 包为准。
+**安装方式**：本安装器从 npm 获取官方 `@opencode/cli-linux-arm64-musl`，跟随你配置的 registry
+（例如 npmmirror），下载失败自动换源。
 
 **V1 用户看这里**：V2 是官方推倒重建的版本，V1 的适配已归档到
 [OpenCodeV1-Termux](https://github.com/xkxxs/OpenCodeV1-Termux)（冻结）。
@@ -287,7 +285,6 @@ GitHub Actions 在每次 push 和 PR 时跑前两个。集成测试需要人工�
 
 | | V1 (已归档) | V2 (本仓库) |
 |---|---|---|
-| 官方分发 | GitHub Releases + npm | GitHub Releases（v2.3.1 起）+ npm |
 | 本安装器获取方式 | GitHub Releases | npm `@opencode/cli-linux-arm64-musl` |
 | 版本查询 | GitHub API | `opencode.ai/update/api/latest/cli/npm`（npm 兜底） |
 | 架构服务 | 无 | 后台服务 (`serve --service`) / `--standalone` |

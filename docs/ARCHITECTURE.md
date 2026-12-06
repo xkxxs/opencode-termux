@@ -28,8 +28,9 @@ Termux 默认是 Bionic libc，没有 musl 运行环境，所以不能直接跑�
 
 本项目不改 OpenCode 源码，也不重新编译，只做三件事：
 
-1. 从 npm 取官方 musl 包（跟随你配置的 registry）。官方也通过 GitHub Releases 等渠道分发；
-   本安装器以 npm 为主，便于复用 registry 镜像、`dist.integrity` 校验和版本元数据。
+1. 从 npm 取官方 musl 包（跟随你配置的 registry）；npm 元数据/下载/校验失败时，回退到
+   opencode.ai / gh-proxy / GitHub Releases 的同一版本 tar.gz。npm 便于复用 registry 镜像、
+   `dist.integrity` 校验和版本元数据。
 2. 用 `patchelf` **只改 interpreter**，指向 Alpine 的 `ld-musl-aarch64.so.1`；运行库通过 `LD_LIBRARY_PATH` 提供，**不写 rpath**。
 3. 复制一份私有 loader，把编译死的 `/etc/resolv.conf` 原地改写成 `/sdcard/.oc-resolv`；wrapper 每次启动同步 DNS 配置。
 
@@ -45,8 +46,16 @@ Termux 默认是 Bionic libc，没有 musl 运行环境，所以不能直接跑�
 | `libstdc++.so.6` + `libgcc_s.so.1` | Alpine latest-stable 包 | 由 wrapper 用 `LD_LIBRARY_PATH=$PREFIX/lib/musl` 提供，**不写 rpath** |
 | DNS | `dns53/` 独立组件 + `/sdcard/.oc-resolv` | Android 无 `/etc/resolv.conf`，musl 回退 `127.0.0.1:53` 无人监听 → 超时 |
 
-**下载走 npm**：先用 `npm view ... dist.tarball` 解析真实 URL（**跟随你配置的 registry**，
-比如配了 npmmirror 就直接走它），再 `curl --progress-bar` 下载；失败自动换另一个镜像。
+**下载源顺序**：默认 `npm → opencode.ai → gh-proxy → GitHub Releases 直连`，
+可用 `OPENCODE_DOWNLOAD_SOURCE=npm|opencode|ghproxy|github` 固定单一源。
+npm 用 `npm view ... dist.tarball` 解析真实 URL（**跟随你配置的 registry**，比如配了
+npmmirror 就直接走它）；失败后回退到同一版本的 tar.gz。
+
+**切换原则**：只有连接/HTTP/截断/解包/校验失败才换源。下载慢不会切来切去；
+连续 120 秒低于 1KB/s 才视为卡死（`curl --speed-limit 1024 --speed-time 120`）。
+默认不设总时长上限，可用 `OPENCODE_DOWNLOAD_MAX_TIME=秒数` 限制。
+同源失败会先续传重试一次；opencode.ai / gh-proxy / GitHub 三者的 tar.gz 大小和
+SHA-256 相同，因此切换这三个源时也可续传。
 
 注意：**别直接用官方的 `curl -fsSL https://opencode.ai/v2/install | bash`** ——
 它判定 musl 靠 `/etc/alpine-release` 或 `ldd --version | grep musl`，
@@ -98,6 +107,7 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 | 下载内容 | 怎么校验 |
 |---|---|
 | OpenCode 包（npm tarball） | 对照 registry 元数据里的 `dist.integrity` 算 SHA-512，不符就换源；**取不到校验值就不下载** |
+| OpenCode 包（GitHub / opencode.ai tar.gz） | 用 opencode.ai API 给出的 SHA-256 校验；API 不可用时退回 GitHub asset digest 或同版本 `SHA256SUMS`；都拿不到就跳过该源 |
 | musl 运行库（Alpine `.apk`） | 多个 Alpine 镜像各取一份，至少两份内容相同才采用；各不相同就放弃 |
 | 安装脚本、dns53 组件（gh-proxy / jsDelivr / raw） | 各镜像的副本放在一起比对：版本号相同的副本内容必须一致，否则拒绝执行；版本号不同（jsDelivr 缓存滞后）则取版本最高的那份 |
 
@@ -119,7 +129,7 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 | musl 运行库 | 从 Alpine 获取 ld-musl + libstdc++ + libgcc（已存在则跳过） |
 | 私有 loader | 复制 `ld-musl-aarch64.so.1` 到 `~/.local/opencode/`，把 `/etc/resolv.conf` 改写成 `/sdcard/.oc-resolv` |
 | DNS 修复 | 安装独立的 `dns53` 组件到 `~/.local/share/dns53`；wrapper 启动时同步 `/sdcard/.oc-resolv`；没有存储权限时自动降级到 proot 模式（不依赖 `/sdcard`） |
-| 安装 OpenCode | opencode.ai API 查最新版（npm view 兜底）→ 下载 tarball → **只打 interpreter** → 原生直跑验证 → 换入 |
+| 安装 OpenCode | opencode.ai API 查最新版（npm view / GitHub 兜底）→ 多源下载 tar.gz → **只打 interpreter** → 原生直跑验证 → 换入 |
 | 生成 wrapper | `~/.local/bin/opencode`：原生直跑、自动查版更新（默认 24 小时节流）、`opencode update`、`--rollback`、`self-update`、`opencode-shared`、关掉官方自动更新、修复 `~/.opencode/bin` PATH 陷阱 |
 | 写入 PATH | `~/.local/bin` 幂等写入 `~/.bashrc`；默认 shell 是 zsh（或已安装 zsh / 已有 `~/.zshrc`）时同时写入 `~/.zshrc`；并创建持久软链 `$PREFIX/bin/opencode → ~/.local/bin/opencode`，当前会话立即可用（同名文件会先备份） |
 | 验证 | `opencode --version`，并报告运行模式 / DNS 模式 / loader / DNS shim |
@@ -318,8 +328,8 @@ opencode --continue         # 同 -c
 
 | | V1 (已归档) | V2 (本仓库) |
 |---|---|---|
-| 本安装器获取方式 | GitHub Releases | npm `@opencode/cli-linux-arm64-musl` |
-| 版本查询 | GitHub API | `opencode.ai/update/api/latest/cli/npm`（npm 兜底） |
+| 本安装器获取方式 | GitHub Releases | npm 主源 + GitHub Releases / opencode.ai 备选 |
+| 版本查询 | GitHub API | `opencode.ai/update/api/latest/cli/npm`（npm / GitHub 兜底） |
 | 架构服务 | 无 | 后台服务 (`serve --service`) / `--standalone` |
 | 仓库 | [OpenCodeV1-Termux](https://github.com/xkxxs/OpenCodeV1-Termux) | 本仓库 |
 

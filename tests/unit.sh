@@ -53,7 +53,10 @@ if [ -f "$REAL_CERT" ]; then export SSL_CERT_FILE="$REAL_CERT"; else unset SSL_C
 # wrapper 是安装器里内嵌的一段独立脚本, 有一批函数两边各有一份。两份一旦悄悄走样,
 # 就会出现"安装时一个行为、更新时另一个行为"。这里逐个比对函数体。
 fn_body() { awk -v f="$2" '$0 ~ "^"f"\\(\\) \\{$" {on=1} on {print} on && /^\}$/ {exit}' "$1"; }
-for f in backup_last_good sha512_b64 verify_integrity npm_dist_meta pick_consistent_copy fallback_tarball_urls; do
+for f in backup_last_good sha512_b64 verify_integrity sha256_of verify_sha256 \
+         api_artifacts_json api_artifacts_query github_latest_version github_asset_sha256 \
+         curl_fetch download_one download_opencode_pkg \
+         npm_dist_meta pick_consistent_copy fallback_tarball_urls oc_latest_version; do
     [ "$(fn_body "$ROOT/install.sh" "$f")" = "$(fn_body "$SB/wrapper.sh" "$f")" ] \
         && ok "安装器与 wrapper 的 $f 一致" || bad "安装器与 wrapper 的 $f 不一致"
 done
@@ -103,7 +106,35 @@ else
     bad "npm_dist_meta 取不到元数据 (网络?)"
 fi
 
-# ---------- OpenCode 包下载: 校验通过 / 被改拒绝 ----------
+# ---------- SHA-256 ----------
+printf 'hello' >"$SB/hs.txt"
+[ "$(sha256_of "$SB/hs.txt")" = "$(sha256sum "$SB/hs.txt" | cut -d' ' -f1)" ] \
+    && ok "sha256_of" || bad "sha256_of"
+SGOOD="$(sha256_of "$SB/hs.txt")"
+t "verify_sha256 一致" verify_sha256 "$SB/hs.txt" "$SGOOD"
+trc "verify_sha256 内容被改 → 1" 1 verify_sha256 "$SB/h2.txt" "$SGOOD"
+trc "verify_sha256 期望值为空 → 1" 1 verify_sha256 "$SB/hs.txt" ""
+
+# ---------- update API artifacts 解析 (本地 fixture) ----------
+mkdir -p "$SB/art"
+cat >"$SB/art/artifacts.json" <<JSON
+{"channel":"latest","artifacts":[
+ {"channel":"latest","name":"cli","distribution":"aur","version":"9.9.9"},
+ {"channel":"latest","name":"cli","distribution":"opencode","version":"9.9.9",
+  "metadata":{"files":{"opencode-linux-arm64-musl.tar.gz":{"url":"http://127.0.0.1:$PORT/files/9.9.9/opencode-linux-arm64-musl.tar.gz","sha256":"abc123","size":1}}}}
+]}
+JSON
+UPDATE_API_ALL="http://127.0.0.1:$PORT/art/artifacts.json"
+_api_artifacts_cache=""
+[ "$(api_artifacts_query version)" = "9.9.9" ] && ok "api_artifacts_query 取版本" || bad "api_artifacts_query 版本"
+out="$(api_artifacts_query asset 9.9.9)"
+[ "$out" = "http://127.0.0.1:$PORT/files/9.9.9/opencode-linux-arm64-musl.tar.gz"$'\t'"abc123" ] \
+    && ok "api_artifacts_query 取 arm64-musl 文件与 sha256" || bad "api_artifacts_query asset: $out"
+trc "api_artifacts_query 版本不匹配 → 1" 1 api_artifacts_query asset 9.9.8
+[ "$(github_asset_sha256 9.9.9)" = "abc123" ] \
+    && ok "github_asset_sha256 优先用 opencode.ai API" || bad "github_asset_sha256 API"
+
+# ---------- OpenCode 包下载: 校验通过 / 被改拒绝 / npm 与 tar.gz 两种布局 ----------
 # 用本地 HTTP 服务当镜像 (见开头的 node), 免得每个用例都下 130MB
 mkdir -p "$SB/mir" && tar czf "$SB/mir/cli.tgz" -C "$SB" h.txt
 curl_ok() {   # 假的 npm_dist_meta: $2 = 声称的 integrity
@@ -112,20 +143,57 @@ curl_ok() {   # 假的 npm_dist_meta: $2 = 声称的 integrity
 curl_urls() { echo "http://127.0.0.1:$PORT/mir/cli.tgz"; }
 npm_dist_meta() { curl_ok "$@" "sha512-$(sha512_b64 "$SB/mir/cli.tgz")"; }
 fallback_tarball_urls() { curl_urls "$@"; }
-t   "download_tgz 校验通过" download_tgz 0.0.1 "$SB/out.tgz"
-cmp -s "$SB/mir/cli.tgz" "$SB/out.tgz" && ok "download_tgz 文件内容原样落盘" || bad "download_tgz 落盘内容"
+OPENCODE_DOWNLOAD_SOURCE=npm
+t   "download_opencode_pkg (npm) 校验通过" download_opencode_pkg 0.0.1 "$SB/out.tgz"
+cmp -s "$SB/mir/cli.tgz" "$SB/out.tgz" && ok "download_opencode_pkg 文件内容原样落盘" || bad "download_opencode_pkg 落盘内容"
 rm -f "$SB/out.tgz"
 npm_dist_meta() { curl_ok "$@" "sha512-$(sha512_b64 "$SB/h.txt")"; }
-trc "download_tgz integrity 不符 → 1, 不留文件" 1 download_tgz 0.0.1 "$SB/out.tgz"
-[ ! -e "$SB/out.tgz" ] && ok "download_tgz 失败时不产出文件" || bad "download_tgz 失败后仍有文件"
+trc "download_opencode_pkg (npm) integrity 不符 → 1, 不留文件" 1 download_opencode_pkg 0.0.1 "$SB/out.tgz"
+[ ! -e "$SB/out.tgz" ] && ok "download_opencode_pkg 失败时不产出文件" || bad "download_opencode_pkg 失败后仍有文件"
 npm_dist_meta() { return 1; }
-trc "取不到 integrity → 不下载, 返回 1" 1 download_tgz 0.0.1 "$SB/out.tgz"
-# wrapper 里是同名逻辑的另一个副本 (download_asset), 同样验一遍
-npm_dist_meta() { curl_ok "$@" "sha512-$(sha512_b64 "$SB/mir/cli.tgz")"; }
-t   "wrapper download_asset 校验通过" download_asset 0.0.1 "$SB/out2.tgz"
-rm -f "$SB/out2.tgz"
-npm_dist_meta() { curl_ok "$@" "sha512-$(sha512_b64 "$SB/h.txt")"; }
-trc "wrapper download_asset integrity 不符 → 1" 1 download_asset 0.0.1 "$SB/out2.tgz"
+trc "npm 取不到 integrity 时不下载" 1 download_opencode_pkg 0.0.1 "$SB/out.tgz"
+
+# tar.gz 源 (opencode.ai 布局: 根目录直接是 opencode, 这里只测下载与校验)
+mkdir -p "$SB/files/9.9.9"
+cp "$SB/mir/cli.tgz" "$SB/files/9.9.9/opencode-linux-arm64-musl.tar.gz"
+OPENCODE_FILES_BASE="http://127.0.0.1:$PORT/files"
+OPENCODE_DOWNLOAD_SOURCE=opencode
+github_asset_sha256() { sha256_of "$SB/files/9.9.9/opencode-linux-arm64-musl.tar.gz"; }
+t   "download_opencode_pkg (opencode.ai) 校验通过" download_opencode_pkg 9.9.9 "$SB/out3.tgz"
+cmp -s "$SB/files/9.9.9/opencode-linux-arm64-musl.tar.gz" "$SB/out3.tgz" \
+    && ok "download_opencode_pkg tar.gz 内容原样落盘" || bad "download_opencode_pkg tar.gz 落盘内容"
+rm -f "$SB/out3.tgz"
+github_asset_sha256() { printf 'deadbeef'; }
+trc "download_opencode_pkg (opencode.ai) SHA-256 不符 → 1" 1 download_opencode_pkg 9.9.9 "$SB/out3.tgz"
+[ ! -e "$SB/out3.tgz" ] && ok "SHA-256 不符时不产出文件" || bad "SHA-256 不符后仍有文件"
+
+# 校验值对得上但不是 tar.gz → 当作解包失败, 换源且不留文件
+printf 'not a tarball' >"$SB/files/9.9.9/opencode-linux-arm64-musl.tar.gz"
+github_asset_sha256() { sha256_of "$SB/files/9.9.9/opencode-linux-arm64-musl.tar.gz"; }
+trc "tar.gz 解不开 → 1" 1 download_opencode_pkg 9.9.9 "$SB/out4.tgz"
+[ ! -e "$SB/out4.tgz" ] && ok "解包失败时不产出文件" || bad "解包失败后仍有文件"
+
+# 卡死判定与续传参数: 1KB/s × 120s, 默认无总超时, 第二次尝试带 -C -
+curl() {
+    local out="${*: -1}"
+    printf '%s\n' "$*" >>"$SB/curl.args"
+    [ -s "$out" ] || printf 'partial' >"$out"
+    return 28
+}
+: >"$SB/curl.args"
+trc "download_one 两次都失败 → 1" 1 download_one "http://127.0.0.1:1/x" "$SB/partial.tgz" tar deadbeef 0
+[ "$(wc -l <"$SB/curl.args")" = 2 ] && ok "download_one 同源重试 2 次" || bad "download_one 重试次数: $(wc -l <"$SB/curl.args")"
+grep -q -- '--speed-limit 1024' "$SB/curl.args" && grep -q -- '--speed-time 120' "$SB/curl.args" \
+    && ok "download_one 带 1KB/s × 120s 卡死判定" || bad "download_one 缺少卡死判定参数"
+grep -q -- '--max-time' "$SB/curl.args" && bad "默认不应有总超时" || ok "默认不设总超时"
+sed -n '1p' "$SB/curl.args" | grep -q -- '-C -' && bad "第一次不应续传" || ok "第一次不续传"
+sed -n '2p' "$SB/curl.args" | grep -q -- '-C -' && ok "失败后第二次续传" || bad "第二次没有续传"
+: >"$SB/curl.args"
+OPENCODE_DOWNLOAD_MAX_TIME=60
+trc "download_one 指定总超时仍失败 → 1" 1 download_one "http://127.0.0.1:1/x" "$SB/partial2.tgz" tar deadbeef 0
+grep -q -- '--max-time 60' "$SB/curl.args" && ok "OPENCODE_DOWNLOAD_MAX_TIME 生效" || bad "OPENCODE_DOWNLOAD_MAX_TIME 未生效"
+OPENCODE_DOWNLOAD_MAX_TIME=0
+unset -f curl
 
 # ---------- Alpine 包: 多镜像各取一份再比对 ----------
 IDX="$SB/APKINDEX.tar.gz"

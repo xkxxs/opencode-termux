@@ -10,8 +10,8 @@ Termux (Android ARM64) 一键安装**官方** OpenCode CLI **V2**，纯脚本方
 [![platform](https://img.shields.io/badge/platform-Termux%20aarch64-1f6feb)](#前置要求)
 [![国内网络](https://img.shields.io/badge/%E5%9B%BD%E5%86%85%E7%BD%91%E7%BB%9C-%E9%95%9C%E5%83%8F%E8%87%AA%E5%8A%A8%E5%88%87%E6%8D%A2%20%2B%20DNS%20%E4%BF%AE%E5%A4%8D-8957e5)](#国内网络优化重点)
 
-> **国内优化**：Termux 软件源自动测速换源 · npm registry 跟随本机配置 · 安装脚本与依赖多镜像自动回退 ·
-> dns53 解决 Android 上 musl 程序的 DNS 超时 · 可选 AAAA 屏蔽
+> **国内优化**：Termux 软件源自动测速换源 · npm registry 跟随本机配置 · OpenCode 包 npm → GitHub Releases 多源回退 ·
+> 安装脚本与依赖多镜像自动回退 · dns53 解决 Android 上 musl 程序的 DNS 超时 · 可选 AAAA 屏蔽
 
 ## 30 秒安装
 
@@ -159,10 +159,22 @@ bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/o
 |---|---|
 | 安装脚本、dns53 组件 | gh-proxy → jsDelivr → raw 依次尝试；多份副本交叉比对，版本号相同内容必须一致 |
 | Termux 软件源 | 仅交互模式：探测各镜像的新鲜度与速度，选一个写入 `sources.list`，然后 `pkg upgrade` |
-| OpenCode 包 | 用 `npm view ... dist.tarball` 解析真实 URL，**跟随你配置的 registry**（例如配了 npmmirror 就直接走它）；失败自动换源 |
+| OpenCode 包 | **npm 为主源**，跟随你配置的 registry（例如 npmmirror）；npm 元数据/下载/校验失败时，依次回退 **opencode.ai → gh-proxy → GitHub Releases 直连**，用 opencode.ai API 的 SHA-256 做跨源校验 |
 | musl 运行库 | 多个 Alpine 镜像各取一份，至少两份内容相同才采用；各不相同就放弃 |
 
 每一类下载都有校验，机制和边界见[架构文档](docs/ARCHITECTURE.md#下载与校验策略)与[安全说明](docs/SECURITY.md#供应链校验的边界)。
+
+下载源可以手动固定：
+
+| 环境变量 | 默认 | 作用 |
+|---|---|---|
+| `OPENCODE_DOWNLOAD_SOURCE` | `auto` | `auto` / `npm` / `opencode` / `ghproxy` / `github`；`auto` 依次尝试 npm → opencode.ai → gh-proxy → GitHub |
+| `OPENCODE_DOWNLOAD_MAX_TIME` | `0` | 下载总时长上限（秒）；`0` = 不限，只按 1KB/s × 120s 判断卡死 |
+
+```bash
+OPENCODE_DOWNLOAD_SOURCE=opencode opencode update --force
+OPENCODE_DOWNLOAD_SOURCE=github opencode update --force
+```
 
 ### 运行时：DNS 探测与修复
 
@@ -214,15 +226,18 @@ MIUI/HyperOS、ColorOS、OriginOS 等定制系统的入口名称不同，按上�
 
 ## 工作原理（简版）
 
-1. 从 npm 取官方 `@opencode/cli-linux-arm64-musl`（跟随你的 registry）。
+1. 从 npm 取官方 `@opencode/cli-linux-arm64-musl`（跟随你的 registry）；失败时回退到
+   opencode.ai / gh-proxy / GitHub Releases 的同一版本 tar.gz。所有源都校验，npm 用
+   `dist.integrity`（SHA-512），tar.gz 用 opencode.ai API 的 SHA-256。
 2. 用 `patchelf` **只改 interpreter**，指向 Alpine 的 `ld-musl-aarch64.so.1`；运行库通过 `LD_LIBRARY_PATH` 提供，不写 rpath。
 3. 复制私有 loader，把 `/etc/resolv.conf` 改写成 `/sdcard/.oc-resolv`；wrapper 每次启动同步 DNS 配置。
 
 官方脚本为什么不能直接用、为什么不用 proot、下载校验怎么做、更新与回滚的完整流程，都在
 [架构文档](docs/ARCHITECTURE.md) 里。
 
-**安装方式**：本安装器从 npm 获取官方 `@opencode/cli-linux-arm64-musl`，跟随你配置的 registry
-（例如 npmmirror），下载失败自动换源。
+**安装方式**：本安装器以 npm 为主源，获取官方 `@opencode/cli-linux-arm64-musl`，跟随你配置的
+registry（例如 npmmirror）；失败时自动回退到 opencode.ai / gh-proxy / GitHub Releases。
+只有连接、HTTP、截断、解包或校验失败才换源；下载慢不会切来切去，连续 120 秒低于 1KB/s 才视为卡死。
 
 **V1 用户看这里**：V2 是官方推倒重建的版本，V1 的适配已归档到
 [OpenCodeV1-Termux](https://github.com/xkxxs/OpenCodeV1-Termux)（冻结）。
@@ -239,6 +254,8 @@ MIUI/HyperOS、ColorOS、OriginOS 等定制系统的入口名称不同，按上�
 | glibc 版 Segfault | 用错了非 musl 构建（官方脚本在 Termux 上就会选错） | 本方案写死 musl 变体，不要直接跑官网的 install 脚本 |
 | 更新后突然 `cannot execute: required file not found` | 被官方自动更新替换成了没打补丁的二进制 | wrapper 已关掉官方自动更新；出问题时重跑 `opencode update --force` |
 | `opencode` 启动后一直用 proot / 很慢 | 落到了 proot-bind 兜底模式 | `cat ~/.local/opencode/.mode`；重跑 `opencode update --force` 或 `bash install.sh` 回到 native |
+| npm 挂了 / 包下载被截断 | 单一 npm 源不可用 | 自动回退 opencode.ai / gh-proxy / GitHub Releases；也可用 `OPENCODE_DOWNLOAD_SOURCE=github opencode update` 强制指定源 |
+| 下载很慢，会不会一直换源 | 慢不等于坏 | 不会。只有连接/HTTP/截断/解包/校验失败才换；连续 120 秒低于 1KB/s 才视为卡死。总时长默认不限，可用 `OPENCODE_DOWNLOAD_MAX_TIME=秒数` 设置 |
 | V1 的会话历史 | V2 会迁移 V1 数据 | 默认共用 `~/.local/share/opencode`，升级后历史仍在 |
 | 装了以后当前会话仍提示 `opencode: command not found` | 当前 shell 还没读到新的 `.bashrc`（仅切后台不算新会话） | 正常安装已建 `$PREFIX/bin/opencode` 软链，应立即可用；否则 `exec $SHELL -l` 或新开会话，也可 `bash install.sh` 重跑补上链接 |
 | 拒绝存储权限后 `opencode` 联网超时 | 旧版只警告，生成的 `/sdcard/.oc-resolv` 读不到 | 新版会自动切 proot 模式；查看 `cat ~/.local/opencode/.dns-mode`，或 `OPENCODE_DNS_MODE=proot opencode`；授权后自动切回 |
@@ -285,8 +302,8 @@ GitHub Actions 在每次 push 和 PR 时跑前两个。集成测试需要人工�
 
 | | V1 (已归档) | V2 (本仓库) |
 |---|---|---|
-| 本安装器获取方式 | GitHub Releases | npm `@opencode/cli-linux-arm64-musl` |
-| 版本查询 | GitHub API | `opencode.ai/update/api/latest/cli/npm`（npm 兜底） |
+| 本安装器获取方式 | GitHub Releases | npm 主源 + GitHub Releases / opencode.ai 备选 |
+| 版本查询 | GitHub API | `opencode.ai/update/api/latest/cli/npm`（npm / GitHub 兜底） |
 | 架构服务 | 无 | 后台服务 (`serve --service`) / `--standalone` |
 | 仓库 | [OpenCodeV1-Termux](https://github.com/xkxxs/OpenCodeV1-Termux) | 本仓库 |
 

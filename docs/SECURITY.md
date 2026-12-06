@@ -21,9 +21,9 @@
 
 | 风险 | 缓解方式 |
 |---|---|
-| 下载被截断、缓存损坏 | npm 用 `dist.integrity` 校验 SHA-512；Alpine 包多镜像比对；脚本多镜像比对 |
-| 单个镜像被篡改 | 至少两份副本内容一致才采用；版本号不同则取最高版本 |
-| 拿不到校验值仍继续安装 | npm 包取不到 `dist.integrity` 时**不下载** |
+| 下载被截断、缓存损坏 | npm 用 `dist.integrity` 校验 SHA-512；GitHub/opencode.ai tar.gz 用跨源 SHA-256；Alpine 包多镜像比对；脚本多镜像比对 |
+| 单个镜像被篡改 | 至少两份副本内容一致才采用；版本号不同则取最高版本；tar.gz 用 opencode.ai API 的 SHA-256 交叉校验 |
+| 拿不到校验值仍继续安装 | npm 包取不到 `dist.integrity`、tar.gz 取不到 SHA-256 时**不下载** |
 | 更新后二进制未打补丁、无法运行 | 换入前跑 `--version` 和 `run --help` 验证，失败自动回滚 |
 | 后台服务退出卡死（proot 模式） | 自动附加 `--standalone` |
 | 息屏后进程被杀 | 文档给出保活设置；不涉及权限提升 |
@@ -92,6 +92,7 @@ OPENCODE_AUTO_UPDATE_INSTALLER=1 opencode
 | 下载内容 | 校验方式 | 挡不住的 |
 |---|---|---|
 | npm tarball | registry 的 `dist.integrity`（SHA-512） | registry 元数据本身被篡改 |
+| GitHub / opencode.ai tar.gz | opencode.ai API 的 SHA-256，跨源校验；退回 GitHub asset digest 或 `SHA256SUMS` | opencode.ai API 与镜像同时被改（需签名才能防） |
 | Alpine `.apk` | 多镜像取两份比对 | 所有镜像一致被改 |
 | 安装脚本 / dns53 | gh-proxy、jsDelivr、raw 交叉比对 | 所有副本一致被改，或改内容同时抬版本 |
 | 一行安装命令 | 无 | 首次执行无法校验 |

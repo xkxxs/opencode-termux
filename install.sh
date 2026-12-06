@@ -12,7 +12,8 @@
 # wrapper 启动时会按 24 小时节流检查脚本更新并提示 opencode self-update。
 #
 # V1 vs V2:
-#   V1 走 GitHub Releases, V2 起官方改用 npm 分发 —— 本仓库跟随 V2;
+#   官方同时通过 GitHub Releases 和 npm 发布; 本仓库 V2 以 npm 为主源,
+#   GitHub Releases / opencode.ai 作为下载失败时的备选。
 #   V1 版本已归档到 xkxxs/OpenCodeV1-Termux (冻结)。
 #
 # 原理:
@@ -37,7 +38,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.03.7"
+SCRIPT_VERSION="2026.12.06.1"
 # 本次安装选定的 DNS 模式: sdcard (默认) / proot (无存储权限)
 DNS_MODE_DEFAULT="sdcard"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
@@ -59,9 +60,9 @@ MUSL_LOADER="$OPENCODE_DIR/ld-musl-aarch64.so.1"
 RESOLV_SRC="$PREFIX/etc/resolv.conf"
 RESOLV_SHIM="/sdcard/.oc-resolv"
 CERT_FILE="$PREFIX/etc/tls/cert.pem"
-# V2 起官方改用 npm 分发, 不再走 GitHub Releases (V1 仍在 GitHub 发版,
-# 已归档到 xkxxs/OpenCodeV1-Termux)。musl ARM64 平台包:
-NPM_PKG="@opencode/cli-linux-arm64-musl"
+# 官方同时通过 npm 和 GitHub Releases 分发; 本脚本以 npm 为主源
+# (musl ARM64 平台包), GitHub Releases / opencode.ai 作为备选:
+NPM_PKG="${NPM_PKG:-@opencode/cli-linux-arm64-musl}"
 # 注意: 官方 install 脚本判定 musl 靠 /etc/alpine-release 或 ldd|grep musl,
 # Termux 两个都不满足 → 它会误选 glibc 包。这里直接写死 musl 变体。
 UPDATE_API="https://opencode.ai/update/api/latest/cli/npm"
@@ -174,13 +175,44 @@ patch_and_verify() {
 }
 
 # ---------- 下载 ----------
-# 官方 API 形如 {"channel":"latest",...,"version":"2.0.32",...}
+# 官方有多个下载渠道; 本脚本按以下顺序尝试 (可用 OPENCODE_DOWNLOAD_SOURCE 覆盖):
+#   auto     npm → opencode.ai → gh-proxy → GitHub 直连 (默认)
+#   npm      只用 npm registry (跟随你的配置)
+#   opencode 只用 opencode.ai/files/bin
+#   ghproxy  只用 gh-proxy 转发的 GitHub Release
+#   github   只用 GitHub Release 直连
+# 慢不等于坏: 只有连接/HTTP/截断/校验失败才换源。连续 120 秒低于 1KB/s
+# 视为卡死 (curl --speed-limit/--speed-time), 避免慢网被误判。
+# 默认不设总时长上限; 需要可用 OPENCODE_DOWNLOAD_MAX_TIME 指定秒数。
+UPDATE_API_ALL="https://opencode.ai/update/api/latest/cli"
+OPENCODE_GH_PROXY="${OPENCODE_GH_PROXY:-https://gh-proxy.com}"
+OPENCODE_FILES_BASE="${OPENCODE_FILES_BASE:-https://opencode.ai/files/bin}"
+OPENCODE_GITHUB_RELEASES="${OPENCODE_GITHUB_RELEASES:-https://github.com/anomalyco/opencode/releases/download}"
+OPENCODE_DOWNLOAD_SOURCE="${OPENCODE_DOWNLOAD_SOURCE:-auto}"
+OPENCODE_DOWNLOAD_MAX_TIME="${OPENCODE_DOWNLOAD_MAX_TIME:-0}"
+OPENCODE_DOWNLOAD_CONNECT_TIMEOUT="${OPENCODE_DOWNLOAD_CONNECT_TIMEOUT:-15}"
+OPENCODE_DOWNLOAD_SPEED_LIMIT="${OPENCODE_DOWNLOAD_SPEED_LIMIT:-1024}"
+OPENCODE_DOWNLOAD_SPEED_TIME="${OPENCODE_DOWNLOAD_SPEED_TIME:-120}"
+case "$OPENCODE_DOWNLOAD_MAX_TIME" in ''|*[!0-9]*) OPENCODE_DOWNLOAD_MAX_TIME=0 ;; esac
+case "$OPENCODE_DOWNLOAD_CONNECT_TIMEOUT" in ''|*[!0-9]*) OPENCODE_DOWNLOAD_CONNECT_TIMEOUT=15 ;; esac
+case "$OPENCODE_DOWNLOAD_SPEED_LIMIT" in ''|*[!0-9]*) OPENCODE_DOWNLOAD_SPEED_LIMIT=1024 ;; esac
+case "$OPENCODE_DOWNLOAD_SPEED_TIME" in ''|*[!0-9]*) OPENCODE_DOWNLOAD_SPEED_TIME=120 ;; esac
+
+# 官方 API: {"channel":"latest",...,"version":"2.0.32",...}; 失败再依次用
+# npm view / GitHub Release tag / update API 的 artifacts 兜底。
+# 参数: $1 = 超时秒数 (默认 20)
 oc_latest_version() {
-    local v=""
-    v="$(curl -fsSL --max-time 20 "$UPDATE_API" 2>/dev/null \
+    local timeout="${1:-20}" v=""
+    v="$(curl -fsSL --max-time "$timeout" "$UPDATE_API" 2>/dev/null \
         | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | head -1)" || v=""
     if [ -z "$v" ]; then
-        v="$(npm view @opencode/cli version 2>/dev/null | tail -1)" || v=""
+        v="$(npm view @opencode/cli version --fetch-timeout=10000 --fetch-retries=0 2>/dev/null | tail -1)" || v=""
+    fi
+    if [ -z "$v" ]; then
+        v="$(github_latest_version)" || v=""
+    fi
+    if [ -z "$v" ]; then
+        v="$(api_artifacts_query version)" || v=""
     fi
     printf '%s' "$v"
 }
@@ -207,6 +239,100 @@ verify_integrity() {
     case "$2" in sha512-*) [ "$(sha512_b64 "$1")" = "${2#sha512-}" ] ;; *) return 1 ;; esac
 }
 
+# $1=文件 → 输出 SHA-256 (hex)
+sha256_of() {
+    sha256sum "$1" | cut -d' ' -f1
+}
+
+# $1=文件 $2=期望的 SHA-256 (hex) → 一致返回 0
+verify_sha256() {
+    [ -n "$2" ] || return 1
+    [ "$(sha256_of "$1")" = "$2" ]
+}
+
+# update API 的 artifacts 响应 (含各分发渠道的版本/文件/校验值), 进程内缓存一份。
+_api_artifacts_cache=""
+api_artifacts_json() {
+    [ -n "$_api_artifacts_cache" ] && { printf '%s' "$_api_artifacts_cache"; return 0; }
+    _api_artifacts_cache="$(curl -fsSL --connect-timeout 8 --max-time 20 "$UPDATE_API_ALL" 2>/dev/null)" || return 1
+    [ -n "$_api_artifacts_cache" ] || return 1
+    printf '%s' "$_api_artifacts_cache"
+}
+
+# 从 artifacts 响应里取 distribution=opencode 的信息。
+# $1=version → 打印它的版本号; $1=asset $2=版本 → 打印 "url<TAB>sha256"。
+api_artifacts_query() {
+    local json mode="$1" ver="${2:-}"
+    json="$(api_artifacts_json)" || return 1
+    if command -v node >/dev/null 2>&1; then
+        printf '%s' "$json" | node -e '
+let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+  try{
+    const mode=process.argv[1],ver=process.argv[2]||"";
+    const j=JSON.parse(s);
+    const list=(j.artifacts||[]).filter(a=>a.distribution==="opencode");
+    const a=ver?list.find(x=>x.version===ver):list[0];
+    if(!a)process.exit(1);
+    if(mode==="version"){if(!a.version)process.exit(1);process.stdout.write(a.version);return;}
+    const f=a.metadata&&a.metadata.files&&a.metadata.files["opencode-linux-arm64-musl.tar.gz"];
+    if(!f||!f.url||!f.sha256)process.exit(1);
+    process.stdout.write(f.url+"\t"+f.sha256);
+  }catch(e){process.exit(1);}
+});' "$mode" "$ver"
+        return $?
+    fi
+    if [ "$mode" = "version" ]; then
+        printf '%s' "$json" | sed -n 's/.*"distribution":"opencode"[^}]*"version":"\([^"]*\)".*/\1/p' | head -1
+    else
+        printf '%s' "$json" | sed -n 's/.*"opencode-linux-arm64-musl\.tar\.gz":{"url":"\([^"]*\)","sha256":"\([^"]*\)".*/\1\t\2/p' | head -1
+    fi
+}
+
+# GitHub Release 的最新版本 (tag 去掉前缀 v)
+github_latest_version() {
+    curl -fsSL --connect-timeout 8 --max-time 20 \
+        -H 'Accept: application/vnd.github+json' \
+        "https://api.github.com/repos/anomalyco/opencode/releases/latest" 2>/dev/null \
+        | sed -n 's/.*"tag_name":[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' | head -1
+}
+
+# $1=版本 → GitHub Release 里 arm64-musl 资产的 SHA-256。
+# 优先 opencode.ai API (跨源校验), 其次 GitHub asset digest, 最后同源 SHA256SUMS。
+github_asset_sha256() {
+    local ver="$1" out="" sha=""
+    out="$(api_artifacts_query asset "$ver" 2>/dev/null)" || out=""
+    IFS=$'\t' read -r _ sha <<< "$out"
+    if [ -z "$sha" ]; then
+        out="$(curl -fsSL --connect-timeout 8 --max-time 20 \
+            -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/anomalyco/opencode/releases/tags/v$ver" 2>/dev/null)" || out=""
+        if [ -n "$out" ]; then
+            if command -v node >/dev/null 2>&1; then
+                sha="$(printf '%s' "$out" | node -e '
+let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+  try{const j=JSON.parse(s);const a=(j.assets||[]).find(x=>x.name==="opencode-linux-arm64-musl.tar.gz");
+  if(!a)process.exit(1);const d=(a.digest||"").replace(/^sha256:/,"");
+  if(!d)process.exit(1);process.stdout.write(d);}catch(e){process.exit(1);}
+});' 2>/dev/null)" || sha=""
+            else
+                sha="$(printf '%s' "$out" | tr -d '\n' \
+                    | sed -n 's/.*"name":"opencode-linux-arm64-musl\.tar\.gz"[^}]*"digest":"sha256:\([0-9a-f]*\)".*/\1/p' | head -1)"
+            fi
+        fi
+    fi
+    if [ -z "$sha" ]; then
+        for out in \
+            "$OPENCODE_GH_PROXY/https://github.com/anomalyco/opencode/releases/download/v$ver/SHA256SUMS" \
+            "https://github.com/anomalyco/opencode/releases/download/v$ver/SHA256SUMS"; do
+            out="$(curl -fsSL --connect-timeout 8 --max-time 20 "$out" 2>/dev/null)" || continue
+            sha="$(printf '%s\n' "$out" | awk '$2=="opencode-linux-arm64-musl.tar.gz"{print $1; exit}')"
+            [ -n "$sha" ] && break
+        done
+    fi
+    [ -n "$sha" ] || return 1
+    printf '%s' "$sha"
+}
+
 # $1=版本 → 输出 "tarball URL<TAB>integrity" 两项。
 # 先问 npm (跟随你配置的 registry); npm 不可用时直接问 registry 的版本元数据。
 # 取不到 integrity 返回 1: 没有校验值就不下载。
@@ -231,36 +357,115 @@ npm_dist_meta() {
     printf '%s\t%s\n' "$tarball" "$integ"
 }
 
-# $1=版本 $2=输出文件: 带进度条下载; 每个源下载后都校验 SHA-512, 不通过就换源。
-# 背景同 install.sh: registry.npmjs.org 下 96MB 的包会被截断 (实测 4.3MB),
-# 而 curl 有时仍以 0 退出 → tar 解出残缺二进制 → patchelf 失败 → 验证时
-# 跑坏 ELF 段错误。只看 gzip 完整性挡不住镜像/代理返回被改过的包,
-# 所以对照 registry 元数据里的 dist.integrity。
-download_tgz() {
-    local ver="$1" out="$2"
-    local meta="" u="" alt="" integ="" x="" urls=()
-    meta="$(npm_dist_meta "$ver")" || { echo "!! 取不到 $NPM_PKG@$ver 的完整性信息 (npm 与各 registry 均不可用)" >&2; return 1; }
-    IFS=$'\t' read -r u integ <<< "$meta"
-    if [ -n "$u" ]; then
-        case "$u" in
-            *registry.npmjs.org*)     alt="${u/registry.npmjs.org/registry.npmmirror.com}"
-                                      urls+=("$alt" "$u") ;;
-            *registry.npmmirror.com*) alt="${u/registry.npmmirror.com/registry.npmjs.org}"
-                                      urls+=("$u" "$alt") ;;
-            *) urls+=("$u") ;;
-        esac
-    fi
-    while read -r x; do urls+=("$x"); done < <(fallback_tarball_urls "$ver")
+# 一次 curl; $1=URL $2=输出文件 $3=1 时断点续传。
+# 不设总超时 (OPENCODE_DOWNLOAD_MAX_TIME=0); 1KB/s 连续 120 秒才中止。
+curl_fetch() {
+    local url="$1" out="$2" resume="${3:-0}"
+    local -a args=(-fSL --progress-bar
+        --connect-timeout "$OPENCODE_DOWNLOAD_CONNECT_TIMEOUT"
+        --speed-limit "$OPENCODE_DOWNLOAD_SPEED_LIMIT"
+        --speed-time "$OPENCODE_DOWNLOAD_SPEED_TIME")
+    [ "$OPENCODE_DOWNLOAD_MAX_TIME" != "0" ] && args+=(--max-time "$OPENCODE_DOWNLOAD_MAX_TIME")
+    [ "$resume" = "1" ] && args+=(-C -)
+    curl "${args[@]}" "$url" -o "$out"
+}
 
-    for u in "${urls[@]}"; do
-        curl -fSL --progress-bar --connect-timeout 15 --max-time 900 "$u" -o "$out" || continue
-        if ! verify_integrity "$out" "$integ"; then
-            echo "!! SHA-512 校验失败 (与 registry 记录的 dist.integrity 不符), 换源重试…" >&2
-            rm -f "$out"   # 不合格的文件不留
-            continue
+# 单个源: 同源最多试 2 次 (第二次续传), 再校验。
+# 返回 0=成功; 1=网络/HTTP 失败 (保留已下载部分); 2=校验失败 (文件已删)。
+# $1=URL $2=输出文件 $3=npm|tar $4=期望值 $5=是否续传
+download_one() {
+    local url="$1" out="$2" kind="$3" want="$4" resume="${5:-0}" i rc=0
+    for i in 1 2; do
+        curl_fetch "$url" "$out" "$resume"
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            if [ "$kind" = "npm" ]; then
+                verify_integrity "$out" "$want" || rc=2
+            else
+                verify_sha256 "$out" "$want" || rc=2
+            fi
+            if [ "$rc" -eq 0 ]; then
+                # 校验值对得上也可能不是能解开的 tar.gz (源站返回了别的东西),
+                # 先列一遍目录, 免得装到一半才发现解压失败
+                if tar tzf "$out" >/dev/null 2>&1; then return 0; fi
+                echo "!! 解包失败, 丢弃并换源: $url" >&2
+                rm -f "$out"
+                return 2
+            fi
+            echo "!! 校验失败 ($kind), 丢弃并换源: $url" >&2
+            rm -f "$out"
+            return 2
         fi
-        return 0
+        echo "!! 下载失败 (第 $i 次): $url" >&2
+        if [ -s "$out" ]; then resume=1; else resume=0; fi
+        [ "$i" -lt 2 ] && sleep 1
     done
+    return 1
+}
+
+# $1=版本 $2=输出文件: 按源顺序下载并校验; 成功返回 0。
+# npm 用 dist.integrity (SHA-512); tar.gz 用 SHA-256 (优先跨源 API 值)。
+download_opencode_pkg() {
+    local ver="$1" out="$2" src="$OPENCODE_DOWNLOAD_SOURCE"
+    local meta="" url="" alt="" integ="" sha="" x="" kind="" u="" want="" rc=0
+    local prev_kind="" resume=0
+    local -a npm_urls=() tar_urls=() plan=()
+
+    if [ "$src" = "auto" ] || [ "$src" = "npm" ]; then
+        if meta="$(npm_dist_meta "$ver")"; then
+            IFS=$'\t' read -r url integ <<< "$meta"
+            if [ -n "$url" ]; then
+                case "$url" in
+                    *registry.npmjs.org*)     alt="${url/registry.npmjs.org/registry.npmmirror.com}"
+                                              npm_urls+=("$alt" "$url") ;;
+                    *registry.npmmirror.com*) alt="${url/registry.npmmirror.com/registry.npmjs.org}"
+                                              npm_urls+=("$url" "$alt") ;;
+                    *) npm_urls+=("$url") ;;
+                esac
+            fi
+            while read -r x; do npm_urls+=("$x"); done < <(fallback_tarball_urls "$ver")
+        fi
+    fi
+
+    if [ "$src" != "npm" ]; then
+        if sha="$(github_asset_sha256 "$ver")" && [ -n "$sha" ]; then
+            local oc_url="$OPENCODE_FILES_BASE/$ver/opencode-linux-arm64-musl.tar.gz"
+            local gh_url="$OPENCODE_GITHUB_RELEASES/v$ver/opencode-linux-arm64-musl.tar.gz"
+            local px_url="$OPENCODE_GH_PROXY/$gh_url"
+            case "$src" in
+                opencode) tar_urls+=("$oc_url") ;;
+                ghproxy)  tar_urls+=("$px_url") ;;
+                github)   tar_urls+=("$gh_url") ;;
+                *)        tar_urls+=("$oc_url" "$px_url" "$gh_url") ;;
+            esac
+        fi
+    fi
+
+    for u in "${npm_urls[@]}"; do plan+=("npm"$'\t'"$u"$'\t'"$integ"); done
+    for u in "${tar_urls[@]}"; do plan+=("tar"$'\t'"$u"$'\t'"$sha"); done
+
+    if [ "${#plan[@]}" -eq 0 ]; then
+        echo "!! 没有可用的下载源 (版本 $ver): npm 元数据与 GitHub 资产都取不到" >&2
+        echo "   请切换网络（Wi-Fi / 移动数据）后重试" >&2
+        return 1
+    fi
+
+    for x in "${plan[@]}"; do
+        IFS=$'\t' read -r kind u want <<< "$x"
+        if [ "$kind" != "$prev_kind" ]; then
+            rm -f "$out"
+            resume=0
+        fi
+        prev_kind="$kind"
+        download_one "$u" "$out" "$kind" "$want" "$resume"
+        rc=$?
+        [ "$rc" -eq 0 ] && return 0
+        if [ "$rc" -eq 1 ] && [ -s "$out" ]; then resume=1; else resume=0; fi
+    done
+
+    rm -f "$out" 2>/dev/null || true
+    echo "!! 所有下载源均不可用或连续 ${OPENCODE_DOWNLOAD_SPEED_TIME} 秒低于 $((OPENCODE_DOWNLOAD_SPEED_LIMIT / 1024))KB/s" >&2
+    echo "   请切换网络（Wi-Fi / 移动数据）后重试" >&2
     return 1
 }
 
@@ -776,20 +981,24 @@ install_opencode() {
     # (调用方返回时再次触发), 那时 $work 已出作用域 → set -u 报 unbound variable。
     # shellcheck disable=SC2064  # 必须双引号: 路径要现在就展开 (原因见上方注释)
     trap "rm -rf '$work'" RETURN
-    info "下载 $NPM_PKG v$version (约 130MB 包 / 265MB 二进制)…"
-    if ! download_tgz "$version" "$work/cli.tgz"; then
+    info "下载官方 OpenCode v$version (npm 主源, GitHub Releases / opencode.ai 备选)…"
+    if ! download_opencode_pkg "$version" "$work/cli.tgz"; then
         # API 有时先于 npm 发布版本号 (例如 2.1.2 尚未上传), 此时保留现有版本
         if [ -x "$REAL_BIN" ] && [ -n "$installed" ]; then
-            warn "v$version 下载失败 (npm/镜像可能尚未发布), 保留已安装的 v$installed"
+            warn "v$version 下载失败, 保留已安装的 v$installed"
             return 0
         fi
-        fail "下载失败 (npm 与各镜像均不可用)"
+        fail "下载失败: 所有下载源均不可用或网络过慢, 请切换网络后重试"
     fi
 
     tar xzf "$work/cli.tgz" -C "$work" || fail "解压失败"
-    # V2 的 tarball 内路径是 package/bin/opencode
-    local new_bin="$work/package/bin/opencode"
-    [ -f "$new_bin" ] || fail "tarball 内未找到 package/bin/opencode"
+    # npm 包内路径是 package/bin/opencode; GitHub/opencode.ai 的 tar.gz
+    # 根目录直接是 opencode。两种布局都认。
+    local new_bin="" p
+    for p in "$work/package/bin/opencode" "$work/opencode"; do
+        [ -f "$p" ] && { new_bin="$p"; break; }
+    done
+    [ -n "$new_bin" ] || fail "tarball 内未找到 opencode 二进制 (package/bin/opencode 或 opencode)"
     chmod +x "$new_bin"
 
     # 留一份未打补丁的原始二进制 (之后的 update/自愈都从它重新打)
@@ -942,6 +1151,12 @@ write_wrapper() {
 #   OPENCODE_DNS_MODE=auto      自动 (默认) / sdcard / proot
 #                               没有存储权限时 auto 会切到 proot 模式,
 #                               权限恢复后自动切回 sdcard
+#   OPENCODE_DOWNLOAD_SOURCE=auto
+#                               下载源: auto / npm / opencode / ghproxy / github
+#                               auto = npm → opencode.ai → gh-proxy → GitHub
+#   OPENCODE_DOWNLOAD_MAX_TIME=0
+#                               下载总时长上限 (秒); 0 = 不限 (默认)
+#                               连续 120 秒低于 1KB/s 会自动换源
 # ============================================================
 set -euo pipefail
 
@@ -979,8 +1194,9 @@ mkdir -p "$TMP_BASE" 2>/dev/null || true
 MUSL_LOADER="$BIN_DIR/ld-musl-aarch64.so.1"   # 私有 loader 副本 (仅 opencode 使用)
 RESOLV_SRC="$PREFIX/etc/resolv.conf"
 RESOLV_SHIM="/sdcard/.oc-resolv"
-# V2 起官方走 npm 分发 (不再是 GitHub Releases)
-NPM_PKG="@opencode/cli-linux-arm64-musl"
+# 官方同时通过 npm 和 GitHub Releases 分发; 本 wrapper 以 npm 为主源,
+# GitHub Releases / opencode.ai 作为备选。
+NPM_PKG="${NPM_PKG:-@opencode/cli-linux-arm64-musl}"
 UPDATE_API="https://opencode.ai/update/api/latest/cli/npm"
 # 安装脚本自身的版本检查: 只拉十几字节的 VERSION, 复用同一个 24 小时节流。
 SCRIPT_VERSION_FILE="$BIN_DIR/.installer-version"
@@ -1034,26 +1250,58 @@ export OPENCODE_DISABLE_AUTOUPDATE=1
 # dynamic linker can't relocate it. opencode doesn't need it.
 unset LD_PRELOAD
 
-# 官方 API: {"channel":"latest",...,"version":"2.0.32",...}; 失败再用 npm view。
-# 参数: $1 = API 超时(默认20)
-latest_version() {
+# ---------- 下载 ----------
+# 官方有多个下载渠道; 本脚本按以下顺序尝试 (可用 OPENCODE_DOWNLOAD_SOURCE 覆盖):
+#   auto     npm → opencode.ai → gh-proxy → GitHub 直连 (默认)
+#   npm      只用 npm registry (跟随你的配置)
+#   opencode 只用 opencode.ai/files/bin
+#   ghproxy  只用 gh-proxy 转发的 GitHub Release
+#   github   只用 GitHub Release 直连
+# 慢不等于坏: 只有连接/HTTP/截断/校验失败才换源。连续 120 秒低于 1KB/s
+# 视为卡死 (curl --speed-limit/--speed-time), 避免慢网被误判。
+# 默认不设总时长上限; 需要可用 OPENCODE_DOWNLOAD_MAX_TIME 指定秒数。
+UPDATE_API_ALL="https://opencode.ai/update/api/latest/cli"
+OPENCODE_GH_PROXY="${OPENCODE_GH_PROXY:-https://gh-proxy.com}"
+OPENCODE_FILES_BASE="${OPENCODE_FILES_BASE:-https://opencode.ai/files/bin}"
+OPENCODE_GITHUB_RELEASES="${OPENCODE_GITHUB_RELEASES:-https://github.com/anomalyco/opencode/releases/download}"
+OPENCODE_DOWNLOAD_SOURCE="${OPENCODE_DOWNLOAD_SOURCE:-auto}"
+OPENCODE_DOWNLOAD_MAX_TIME="${OPENCODE_DOWNLOAD_MAX_TIME:-0}"
+OPENCODE_DOWNLOAD_CONNECT_TIMEOUT="${OPENCODE_DOWNLOAD_CONNECT_TIMEOUT:-15}"
+OPENCODE_DOWNLOAD_SPEED_LIMIT="${OPENCODE_DOWNLOAD_SPEED_LIMIT:-1024}"
+OPENCODE_DOWNLOAD_SPEED_TIME="${OPENCODE_DOWNLOAD_SPEED_TIME:-120}"
+case "$OPENCODE_DOWNLOAD_MAX_TIME" in ''|*[!0-9]*) OPENCODE_DOWNLOAD_MAX_TIME=0 ;; esac
+case "$OPENCODE_DOWNLOAD_CONNECT_TIMEOUT" in ''|*[!0-9]*) OPENCODE_DOWNLOAD_CONNECT_TIMEOUT=15 ;; esac
+case "$OPENCODE_DOWNLOAD_SPEED_LIMIT" in ''|*[!0-9]*) OPENCODE_DOWNLOAD_SPEED_LIMIT=1024 ;; esac
+case "$OPENCODE_DOWNLOAD_SPEED_TIME" in ''|*[!0-9]*) OPENCODE_DOWNLOAD_SPEED_TIME=120 ;; esac
+
+# 官方 API: {"channel":"latest",...,"version":"2.0.32",...}; 失败再依次用
+# npm view / GitHub Release tag / update API 的 artifacts 兜底。
+# 参数: $1 = 超时秒数 (默认 20)
+oc_latest_version() {
     local timeout="${1:-20}" v=""
     v="$(curl -fsSL --max-time "$timeout" "$UPDATE_API" 2>/dev/null \
         | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | head -1)" || v=""
     if [ -z "$v" ]; then
         v="$(npm view @opencode/cli version --fetch-timeout=10000 --fetch-retries=0 2>/dev/null | tail -1)" || v=""
     fi
+    if [ -z "$v" ]; then
+        v="$(github_latest_version)" || v=""
+    fi
+    if [ -z "$v" ]; then
+        v="$(api_artifacts_query version)" || v=""
+    fi
     printf '%s' "$v"
 }
 
-# $1=版本 → 两个候选直连 URL (npm view 不可用时的兜底)
+# $1=版本 → 输出两个候选直连 URL (npm view 不可用时的兜底)
 fallback_tarball_urls() {
     local name="${NPM_PKG##*/}" scope="${NPM_PKG%/*}"
     printf 'https://registry.npmmirror.com/%s/%s/-/%s-%s.tgz\n' "$scope" "$name" "$name" "$1"
     printf 'https://registry.npmjs.org/%s/%s/-/%s-%s.tgz\n' "$scope" "$name" "$name" "$1"
 }
 
-# $1=文件 → 输出 SHA-512 digest 的 base64 (与 install.sh 同)
+# $1=文件 → 输出 SHA-512 digest 的 base64, 即 npm dist.integrity 去掉 "sha512-" 后的部分。
+# (hex → 二进制 → base64, 不依赖 openssl / xxd)
 sha512_b64() {
     local hex
     hex="$(sha512sum "$1")" || return 1
@@ -1067,7 +1315,101 @@ verify_integrity() {
     case "$2" in sha512-*) [ "$(sha512_b64 "$1")" = "${2#sha512-}" ] ;; *) return 1 ;; esac
 }
 
-# $1=版本 → 输出 "tarball URL<TAB>integrity" 两项 (与 install.sh 同)。
+# $1=文件 → 输出 SHA-256 (hex)
+sha256_of() {
+    sha256sum "$1" | cut -d' ' -f1
+}
+
+# $1=文件 $2=期望的 SHA-256 (hex) → 一致返回 0
+verify_sha256() {
+    [ -n "$2" ] || return 1
+    [ "$(sha256_of "$1")" = "$2" ]
+}
+
+# update API 的 artifacts 响应 (含各分发渠道的版本/文件/校验值), 进程内缓存一份。
+_api_artifacts_cache=""
+api_artifacts_json() {
+    [ -n "$_api_artifacts_cache" ] && { printf '%s' "$_api_artifacts_cache"; return 0; }
+    _api_artifacts_cache="$(curl -fsSL --connect-timeout 8 --max-time 20 "$UPDATE_API_ALL" 2>/dev/null)" || return 1
+    [ -n "$_api_artifacts_cache" ] || return 1
+    printf '%s' "$_api_artifacts_cache"
+}
+
+# 从 artifacts 响应里取 distribution=opencode 的信息。
+# $1=version → 打印它的版本号; $1=asset $2=版本 → 打印 "url<TAB>sha256"。
+api_artifacts_query() {
+    local json mode="$1" ver="${2:-}"
+    json="$(api_artifacts_json)" || return 1
+    if command -v node >/dev/null 2>&1; then
+        printf '%s' "$json" | node -e '
+let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+  try{
+    const mode=process.argv[1],ver=process.argv[2]||"";
+    const j=JSON.parse(s);
+    const list=(j.artifacts||[]).filter(a=>a.distribution==="opencode");
+    const a=ver?list.find(x=>x.version===ver):list[0];
+    if(!a)process.exit(1);
+    if(mode==="version"){if(!a.version)process.exit(1);process.stdout.write(a.version);return;}
+    const f=a.metadata&&a.metadata.files&&a.metadata.files["opencode-linux-arm64-musl.tar.gz"];
+    if(!f||!f.url||!f.sha256)process.exit(1);
+    process.stdout.write(f.url+"\t"+f.sha256);
+  }catch(e){process.exit(1);}
+});' "$mode" "$ver"
+        return $?
+    fi
+    if [ "$mode" = "version" ]; then
+        printf '%s' "$json" | sed -n 's/.*"distribution":"opencode"[^}]*"version":"\([^"]*\)".*/\1/p' | head -1
+    else
+        printf '%s' "$json" | sed -n 's/.*"opencode-linux-arm64-musl\.tar\.gz":{"url":"\([^"]*\)","sha256":"\([^"]*\)".*/\1\t\2/p' | head -1
+    fi
+}
+
+# GitHub Release 的最新版本 (tag 去掉前缀 v)
+github_latest_version() {
+    curl -fsSL --connect-timeout 8 --max-time 20 \
+        -H 'Accept: application/vnd.github+json' \
+        "https://api.github.com/repos/anomalyco/opencode/releases/latest" 2>/dev/null \
+        | sed -n 's/.*"tag_name":[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' | head -1
+}
+
+# $1=版本 → GitHub Release 里 arm64-musl 资产的 SHA-256。
+# 优先 opencode.ai API (跨源校验), 其次 GitHub asset digest, 最后同源 SHA256SUMS。
+github_asset_sha256() {
+    local ver="$1" out="" sha=""
+    out="$(api_artifacts_query asset "$ver" 2>/dev/null)" || out=""
+    IFS=$'\t' read -r _ sha <<< "$out"
+    if [ -z "$sha" ]; then
+        out="$(curl -fsSL --connect-timeout 8 --max-time 20 \
+            -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/anomalyco/opencode/releases/tags/v$ver" 2>/dev/null)" || out=""
+        if [ -n "$out" ]; then
+            if command -v node >/dev/null 2>&1; then
+                sha="$(printf '%s' "$out" | node -e '
+let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+  try{const j=JSON.parse(s);const a=(j.assets||[]).find(x=>x.name==="opencode-linux-arm64-musl.tar.gz");
+  if(!a)process.exit(1);const d=(a.digest||"").replace(/^sha256:/,"");
+  if(!d)process.exit(1);process.stdout.write(d);}catch(e){process.exit(1);}
+});' 2>/dev/null)" || sha=""
+            else
+                sha="$(printf '%s' "$out" | tr -d '\n' \
+                    | sed -n 's/.*"name":"opencode-linux-arm64-musl\.tar\.gz"[^}]*"digest":"sha256:\([0-9a-f]*\)".*/\1/p' | head -1)"
+            fi
+        fi
+    fi
+    if [ -z "$sha" ]; then
+        for out in \
+            "$OPENCODE_GH_PROXY/https://github.com/anomalyco/opencode/releases/download/v$ver/SHA256SUMS" \
+            "https://github.com/anomalyco/opencode/releases/download/v$ver/SHA256SUMS"; do
+            out="$(curl -fsSL --connect-timeout 8 --max-time 20 "$out" 2>/dev/null)" || continue
+            sha="$(printf '%s\n' "$out" | awk '$2=="opencode-linux-arm64-musl.tar.gz"{print $1; exit}')"
+            [ -n "$sha" ] && break
+        done
+    fi
+    [ -n "$sha" ] || return 1
+    printf '%s' "$sha"
+}
+
+# $1=版本 → 输出 "tarball URL<TAB>integrity" 两项。
 # 先问 npm (跟随你配置的 registry); npm 不可用时直接问 registry 的版本元数据。
 # 取不到 integrity 返回 1: 没有校验值就不下载。
 npm_dist_meta() {
@@ -1091,34 +1433,115 @@ npm_dist_meta() {
     printf '%s\t%s\n' "$tarball" "$integ"
 }
 
-# $1=版本 $2=输出文件: 带进度条下载; 每个源下载后都校验 SHA-512, 不通过自动换镜像。
-# (npmjs 曾出现 curl 退出码 0 但只下了 4.3MB / 96MB 的截断包 → 必须校验内容;
-#   gzip 完整性挡不住被改过的包, 所以对照 registry 的 dist.integrity)
-download_asset() {
-    local ver="$1" out="$2"
-    local meta="" url="" alt="" u="" integ="" urls=()
-    meta="$(npm_dist_meta "$ver")" || { echo "!! 取不到 $NPM_PKG@$ver 的完整性信息 (npm 与各 registry 均不可用)" >&2; return 1; }
-    IFS=$'\t' read -r url integ <<< "$meta"
-    if [ -n "$url" ]; then
-        case "$url" in
-            *registry.npmjs.org*)     alt="${url/registry.npmjs.org/registry.npmmirror.com}"
-                                      urls+=("$alt" "$url") ;;
-            *registry.npmmirror.com*) alt="${url/registry.npmmirror.com/registry.npmjs.org}"
-                                      urls+=("$url" "$alt") ;;
-            *) urls+=("$url") ;;
-        esac
-    fi
-    while read -r u; do urls+=("$u"); done < <(fallback_tarball_urls "$ver")
+# 一次 curl; $1=URL $2=输出文件 $3=1 时断点续传。
+# 不设总超时 (OPENCODE_DOWNLOAD_MAX_TIME=0); 1KB/s 连续 120 秒才中止。
+curl_fetch() {
+    local url="$1" out="$2" resume="${3:-0}"
+    local -a args=(-fSL --progress-bar
+        --connect-timeout "$OPENCODE_DOWNLOAD_CONNECT_TIMEOUT"
+        --speed-limit "$OPENCODE_DOWNLOAD_SPEED_LIMIT"
+        --speed-time "$OPENCODE_DOWNLOAD_SPEED_TIME")
+    [ "$OPENCODE_DOWNLOAD_MAX_TIME" != "0" ] && args+=(--max-time "$OPENCODE_DOWNLOAD_MAX_TIME")
+    [ "$resume" = "1" ] && args+=(-C -)
+    curl "${args[@]}" "$url" -o "$out"
+}
 
-    for u in "${urls[@]}"; do
-        curl -fSL --progress-bar --connect-timeout 15 --max-time 900 "$u" -o "$out" || continue
-        if ! verify_integrity "$out" "$integ"; then
-            echo "!! SHA-512 校验失败 (与 registry 记录的 dist.integrity 不符), 换源重试…" >&2
-            rm -f "$out"   # 不合格的文件不留
-            continue
+# 单个源: 同源最多试 2 次 (第二次续传), 再校验。
+# 返回 0=成功; 1=网络/HTTP 失败 (保留已下载部分); 2=校验失败 (文件已删)。
+# $1=URL $2=输出文件 $3=npm|tar $4=期望值 $5=是否续传
+download_one() {
+    local url="$1" out="$2" kind="$3" want="$4" resume="${5:-0}" i rc=0
+    for i in 1 2; do
+        curl_fetch "$url" "$out" "$resume"
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            if [ "$kind" = "npm" ]; then
+                verify_integrity "$out" "$want" || rc=2
+            else
+                verify_sha256 "$out" "$want" || rc=2
+            fi
+            if [ "$rc" -eq 0 ]; then
+                # 校验值对得上也可能不是能解开的 tar.gz (源站返回了别的东西),
+                # 先列一遍目录, 免得装到一半才发现解压失败
+                if tar tzf "$out" >/dev/null 2>&1; then return 0; fi
+                echo "!! 解包失败, 丢弃并换源: $url" >&2
+                rm -f "$out"
+                return 2
+            fi
+            echo "!! 校验失败 ($kind), 丢弃并换源: $url" >&2
+            rm -f "$out"
+            return 2
         fi
-        return 0
+        echo "!! 下载失败 (第 $i 次): $url" >&2
+        if [ -s "$out" ]; then resume=1; else resume=0; fi
+        [ "$i" -lt 2 ] && sleep 1
     done
+    return 1
+}
+
+# $1=版本 $2=输出文件: 按源顺序下载并校验; 成功返回 0。
+# npm 用 dist.integrity (SHA-512); tar.gz 用 SHA-256 (优先跨源 API 值)。
+download_opencode_pkg() {
+    local ver="$1" out="$2" src="$OPENCODE_DOWNLOAD_SOURCE"
+    local meta="" url="" alt="" integ="" sha="" x="" kind="" u="" want="" rc=0
+    local prev_kind="" resume=0
+    local -a npm_urls=() tar_urls=() plan=()
+
+    if [ "$src" = "auto" ] || [ "$src" = "npm" ]; then
+        if meta="$(npm_dist_meta "$ver")"; then
+            IFS=$'\t' read -r url integ <<< "$meta"
+            if [ -n "$url" ]; then
+                case "$url" in
+                    *registry.npmjs.org*)     alt="${url/registry.npmjs.org/registry.npmmirror.com}"
+                                              npm_urls+=("$alt" "$url") ;;
+                    *registry.npmmirror.com*) alt="${url/registry.npmmirror.com/registry.npmjs.org}"
+                                              npm_urls+=("$url" "$alt") ;;
+                    *) npm_urls+=("$url") ;;
+                esac
+            fi
+            while read -r x; do npm_urls+=("$x"); done < <(fallback_tarball_urls "$ver")
+        fi
+    fi
+
+    if [ "$src" != "npm" ]; then
+        if sha="$(github_asset_sha256 "$ver")" && [ -n "$sha" ]; then
+            local oc_url="$OPENCODE_FILES_BASE/$ver/opencode-linux-arm64-musl.tar.gz"
+            local gh_url="$OPENCODE_GITHUB_RELEASES/v$ver/opencode-linux-arm64-musl.tar.gz"
+            local px_url="$OPENCODE_GH_PROXY/$gh_url"
+            case "$src" in
+                opencode) tar_urls+=("$oc_url") ;;
+                ghproxy)  tar_urls+=("$px_url") ;;
+                github)   tar_urls+=("$gh_url") ;;
+                *)        tar_urls+=("$oc_url" "$px_url" "$gh_url") ;;
+            esac
+        fi
+    fi
+
+    for u in "${npm_urls[@]}"; do plan+=("npm"$'\t'"$u"$'\t'"$integ"); done
+    for u in "${tar_urls[@]}"; do plan+=("tar"$'\t'"$u"$'\t'"$sha"); done
+
+    if [ "${#plan[@]}" -eq 0 ]; then
+        echo "!! 没有可用的下载源 (版本 $ver): npm 元数据与 GitHub 资产都取不到" >&2
+        echo "   请切换网络（Wi-Fi / 移动数据）后重试" >&2
+        return 1
+    fi
+
+    for x in "${plan[@]}"; do
+        IFS=$'\t' read -r kind u want <<< "$x"
+        if [ "$kind" != "$prev_kind" ]; then
+            rm -f "$out"
+            resume=0
+        fi
+        prev_kind="$kind"
+        download_one "$u" "$out" "$kind" "$want" "$resume"
+        rc=$?
+        [ "$rc" -eq 0 ] && return 0
+        if [ "$rc" -eq 1 ] && [ -s "$out" ]; then resume=1; else resume=0; fi
+    done
+
+    rm -f "$out" 2>/dev/null || true
+    echo "!! 所有下载源均不可用或连续 ${OPENCODE_DOWNLOAD_SPEED_TIME} 秒低于 $((OPENCODE_DOWNLOAD_SPEED_LIMIT / 1024))KB/s" >&2
+    echo "   请切换网络（Wi-Fi / 移动数据）后重试" >&2
     return 1
 }
 
@@ -1577,14 +2000,14 @@ restore_last_good() {
 # 下载 → 解压 → 打补丁 → 验证 → 原子换入。失败返回 1 (保留旧二进制)。
 do_update() {
     local VERSION="$1"
-    echo "==> 下载 $NPM_PKG v$VERSION (约 130MB 包 / 265MB 二进制) …"
+    echo "==> 下载官方 OpenCode v$VERSION (npm 主源, GitHub Releases / opencode.ai 备选) …"
     local TMP
     TMP="$(mktemp -d "${TMPDIR:-$HOME}/.opencode-update.XXXXXX")" || return 1
     # 同上: 双引号立即展开路径, 避免 RETURN trap 泄漏到调用方后 $TMP 未绑定
     # shellcheck disable=SC2064  # 必须双引号: 路径要现在就展开 (原因见上方注释)
     trap "rm -rf '$TMP'" RETURN
-    if ! download_asset "$VERSION" "$TMP/cli.tgz"; then
-        echo "!! 下载失败(npm 与各镜像均不可用)" >&2
+    if ! download_opencode_pkg "$VERSION" "$TMP/cli.tgz"; then
+        echo "!! 下载失败: 所有下载源均不可用或网络过慢" >&2
         return 1
     fi
 
@@ -1592,9 +2015,12 @@ do_update() {
         echo "!! 解压失败" >&2
         return 1
     fi
-    # V2 的 tarball 内路径是 package/bin/opencode
-    local NEW_BIN="$TMP/package/bin/opencode"
-    [ -f "$NEW_BIN" ] || { echo "!! tarball 内未找到 package/bin/opencode" >&2; return 1; }
+    # npm 包内是 package/bin/opencode; GitHub/opencode.ai 的 tar.gz 根目录直接是 opencode
+    local NEW_BIN="" NEW_P=""
+    for NEW_P in "$TMP/package/bin/opencode" "$TMP/opencode"; do
+        [ -f "$NEW_P" ] && { NEW_BIN="$NEW_P"; break; }
+    done
+    [ -n "$NEW_BIN" ] || { echo "!! tarball 内未找到 opencode 二进制" >&2; return 1; }
     chmod +x "$NEW_BIN"
     # 留一份未打补丁的原始二进制
     cp "$NEW_BIN" "$TMP/opencode.orig" || return 1
@@ -1670,7 +2096,7 @@ case "${1:-}" in
             || { echo "缺少 patchelf: pkg install patchelf" >&2; exit 1; }
 
         echo "== 检查最新版本 …"
-        VERSION="$(latest_version)"
+        VERSION="$(oc_latest_version)"
         [ -n "$VERSION" ] || { echo "!! 无法获取最新版本(网络问题?)" >&2; exit 1; }
         mark_update_checked
 
@@ -1732,7 +2158,7 @@ case "${1:-}" in
         # 自动更新: 启动前检查最新版本, 但按持久化时间戳节流 (默认 24 小时一次),
         # 避免每次启动都等网络。成功记满 24h, 失败只等 1h 再试。
         if [ "${OPENCODE_NO_AUTO_UPDATE:-0}" != "1" ] && update_check_due; then
-            LATEST="$(latest_version 10)" || true
+            LATEST="$(oc_latest_version 10)" || true
             if [ -n "$LATEST" ]; then
                 mark_update_checked 1
             else

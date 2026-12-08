@@ -264,9 +264,9 @@ root 模式下 dns53 每 20 秒写一次心跳 `~/.local/share/dns53/.alive`，w
 
 ## 后台服务
 
-V2 默认会拉起一个**后台服务**（`opencode serve --service`，监听 127.0.0.1 随机端口），
-跨多次调用复用，会话/项目状态都在它上面。实测**在 Termux 上能正常起来**（不像 codex 的
-app-server daemon 那样卡死），TUI 也正常。
+V2 默认会拉起一个**后台服务**（`opencode serve --service`，默认监听 127.0.0.1:49374，
+即 latest 通道的固定端口），跨多次调用复用，会话/项目状态都在它上面。实测**在 Termux 上能正常起来**
+（不像 codex 的 app-server daemon 那样卡死），TUI 也正常。
 
 不想要常驻进程的话可以加 `--standalone`（走进程内私有服务，用完就退）：
 
@@ -307,6 +307,69 @@ opencode-shared                      # TUI 也连这个服务
 它只是 wrapper 的一个入口，**不会自动启动**服务；服务没起来时行为和普通 `opencode` 一样。
 Termux 进程被系统杀掉后服务也会退出，重开需要再启动一次。
 
+### 0.0.0.0 监听失败（上游 bug）
+
+想让局域网里的其他设备访问时，很自然会设置：
+
+```bash
+opencode service set hostname 0.0.0.0
+```
+
+在 **opencode v2.4.6 + Termux** 上，这样会让 `opencode` 启动时卡住十几秒，然后报：
+
+```
+Error: Server process exited with code 1
+Error: Managed service port 49374 on 0.0.0.0 is already in use by another process.
+Configure another port with `opencode service set port <port>` and start the service again.
+    ...
+    [cause]: Error: Failed to start server. Is port 49374 in use?
+```
+
+但这时 49374 并没有被其他程序占用。原因在上游：
+
+1. `hostname=0.0.0.0` 时，服务的 `/api/info` 会调用 `networkInterfaces()` 枚举网卡，用来生成可访问地址列表。
+2. Termux/Android 上 Bun 的 `getifaddrs` 实现直接报错
+   `Error: A system error occurred: getifaddrs returned an error`，`/api/info` 随之返回 500。
+3. opencode 客户端把 500 判定为服务状态 `failed`，以为后台服务没起来，又拉起一个
+   `opencode serve --service`。
+4. 第一个进程其实已经绑定了 `0.0.0.0:49374`，第二个进程再绑同一端口就 `EADDRINUSE`，
+   最后抛出上面那句误导性的“端口被占用”。客户端还会继续重试，所以表现为“卡住不动”。
+
+同样因为 `/api/info` 不通，`opencode service status` 在 0.0.0.0 状态下会误报 `stopped`；
+改回 `opencode service unset hostname`（127.0.0.1）后不走枚举网卡那条路径，立即恢复正常。
+可以这样确认：
+
+```bash
+opencode service status
+grep -m3 getifaddrs ~/.local/share/opencode/log/opencode.log
+```
+
+**解决：用手机当前的局域网 IP 代替 `0.0.0.0`。** 服务只监听这张网卡，局域网设备仍可访问：
+
+```bash
+opencode service stop
+opencode service set hostname 192.168.2.111   # 换成你自己的局域网 IP
+opencode
+opencode service status                       # 应显示 http://192.168.2.111:49374
+```
+
+查看本机 IP：`ip addr` 或 `ifconfig` 里除 `127.0.0.1` 外的 `inet`。
+IP 变化后要重新设置；建议在路由器里给手机做 DHCP 地址保留。
+
+其他规避方式：
+
+```bash
+# 1) 手动起独立服务（Web UI 可直接访问；/api/info 仍然 500，不能依赖 service 探测）
+opencode serve --hostname 0.0.0.0 --port 49380
+
+# 2) 保持 127.0.0.1，用 socat 转发
+pkg install socat
+socat TCP-LISTEN:49380,fork,reuseaddr TCP:127.0.0.1:49374
+```
+
+> 这是上游实现的问题，与本安装器的补丁无关。若后续版本修复，以
+> `opencode service status` 的实际输出为准。
+
 ## 历史会话
 
 从 V1 升上来后可能以为“历史没了”——**数据没丢，是 V2 的首屏不显示历史列表**
@@ -337,6 +400,8 @@ opencode --continue         # 同 -c
 
 - **磁盘占用**：保留当前版、上一版和原件，约 800MB–1.06GB。
 - **共享存储依赖**：默认 DNS 方案需要 `/sdcard` 可写；没有权限会自动降级到 proot。
+- **监听 0.0.0.0**：opencode v2.4.6 在 Termux 上会因 `getifaddrs` 失败误报端口占用，
+  需改用局域网 IP（见[后台服务](#0000-监听失败上游-bug)）。
 - **供应链**：多镜像交叉校验能挡住单点篡改，但挡不住所有镜像一致被改；尚未做发布签名。
 - **上游变化**：如果官方改变 npm 包结构、musl 链接方式或 resolv 路径长度，安装器需要跟进。
 - **仅 aarch64**：目前只支持 Android ARM64，不支持 x86_64 设备或 32 位 ARM。

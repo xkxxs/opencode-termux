@@ -87,9 +87,9 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 | OpenCode 包（npm tarball） | 对照 registry 元数据里的 `dist.integrity` 算 SHA-512，不符就换源；**取不到校验值就不下载** |
 | OpenCode 包（GitHub / opencode.ai tar.gz） | 用 opencode.ai API 给出的 SHA-256 校验；API 不可用时退回 GitHub asset digest 或同版本 `SHA256SUMS`；都拿不到就跳过该源 |
 | musl 运行库（Alpine `.apk`） | 多个 Alpine 镜像各取一份，至少两份内容相同才采用；各不相同就放弃 |
-| 安装脚本、dns53 组件（gh-proxy / jsDelivr / raw） | 各镜像的副本放在一起比对：版本号相同的副本内容必须一致，否则拒绝执行；版本号不同（jsDelivr 缓存滞后）则取版本最高的那份 |
+| 安装脚本、dns53 组件（gh-proxy / jsDelivr / raw） | 三路**并行**拉取（单次总时限 25 秒；gh-proxy 加时间戳绕过缓存），各镜像的副本放在一起比对：版本号相同的副本内容必须一致，否则拒绝执行；版本号不同（jsDelivr 缓存滞后）则取版本最高的那份 |
 
-只有一份副本可比对时（其余镜像不可达或缓存滞后）会提示“未能交叉比对”，照常继续。
+只有一份副本可比对时（其余镜像不可达或缓存滞后）会提示“只有一份可用副本……跳过交叉比对”，照常继续。
 
 **局限**：这些校验能挡住下载损坏、缓存出错，以及单个镜像被篡改；挡不住所有镜像同时返回同一份被改过的内容，也挡不住“改内容的同时把版本号抬高”的镜像。要防后者需要给发布文件签名，本项目暂未做。
 

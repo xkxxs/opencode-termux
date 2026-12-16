@@ -159,7 +159,7 @@ bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/o
 
 | 下载内容 | 策略 |
 |---|---|
-| 安装脚本、dns53 组件 | gh-proxy → jsDelivr → raw 依次尝试；多份副本交叉比对，版本号相同内容必须一致 |
+| 安装脚本、dns53 组件 | gh-proxy / jsDelivr / raw 三路并行拉取（gh-proxy 带时间戳绕过缓存，最慢等 25 秒）；多份副本交叉比对，版本号相同内容必须一致 |
 | Termux 软件源 | 仅交互模式：探测各镜像的新鲜度与速度，并**实测源里的 `.deb` 真能下载**，按顺序尝试直到成功，然后 `pkg upgrade`；清华 Termux 源因 IPv4 全站 403 已移除 |
 | OpenCode 包 | **npm 为主源**，跟随你配置的 registry（例如 npmmirror）；npm 元数据/下载/校验失败时，依次回退 **opencode.ai → gh-proxy → GitHub Releases 直连**，用 opencode.ai API 的 SHA-256 做跨源校验 |
 | musl 运行库 | 多个 Alpine 镜像各取一份，至少两份内容相同才采用；各不相同就放弃 |

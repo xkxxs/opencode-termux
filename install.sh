@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.16.7"
+SCRIPT_VERSION="2026.12.16.8"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
@@ -825,6 +825,9 @@ DNS53_RAW_BASES=(
     "https://raw.githubusercontent.com/xkxxs/opencode-termux/main/dns53"
 )
 DNS53_FILES=(install.sh VERSION dns-bootstrap.js dnsq.js check_dns.sh)
+# 拉取总时限: 三个镜像并行, 最慢的一个最多等这么久。文件都只有几 KB,
+# 以前串行 + 每文件 60s 超时, 遇到卡住的镜像能拖几分钟。
+DNS53_FETCH_TIMEOUT="${DNS53_FETCH_TIMEOUT:-25}"
 
 # ---------- 多镜像交叉比对 ----------
 # 安装脚本和 dns53 组件都经第三方镜像分发 (gh-proxy / jsDelivr), 任何一个镜像都能改内容。
@@ -855,19 +858,36 @@ pick_consistent_copy() {
     [ "$n" -ge 2 ] || return 2
 }
 
-# $1=目标目录: 逐个镜像各取一份完整副本, 交叉比对后把选中的那份放进去。
-# 全部镜像都取不到返回 1。会多花一两个小请求, 换来不被单个镜像牵着走。
+# $1=目标目录: 三个镜像并行各取一份完整副本, 交叉比对后把选中的那份放进去。
+# 全部镜像都取不到返回 1。并行是为了不让一个卡住的镜像拖慢整体。
+# gh-proxy 的缓存按 URL 计算, 加时间戳可立刻拿到刚提交的版本 (和安装脚本更新一样)。
 fetch_dns53_payload() {
-    local dst="$1" base f d i all
+    local dst="$1" base f d i all bust
     local work choice="" rc=0 k
-    local -a VERS=() SHAS=() DIRS=()
+    local -a VERS=() SHAS=() DIRS=() pids=()
     work="$(mktemp -d "$TMP_BASE/dns53-src.XXXXXX")" || return 1
+    bust="$(date +%s)"
     i=0
     for base in "${DNS53_RAW_BASES[@]}"; do
-        d="$work/$i"; i=$((i + 1)); all=1
+        d="$work/$i"; i=$((i + 1))
         mkdir -p "$d"
+        timeout "$DNS53_FETCH_TIMEOUT" bash -c '
+            base="$1"; d="$2"; bust="$3"; shift 3
+            for f in "$@"; do
+                url="$base/$f"
+                case "$base" in *gh-proxy.com*) url="$url?t=$bust" ;; esac
+                curl -fsSL --connect-timeout 5 --max-time 20 "$url" -o "$d/$f" 2>/dev/null || exit 1
+            done
+        ' _ "$base" "$d" "$bust" "${DNS53_FILES[@]}" &
+        pids+=("$!")
+    done
+    for f in "${pids[@]}"; do wait "$f" 2>/dev/null || true; done
+
+    for d in "$work"/*; do
+        [ -d "$d" ] || continue
+        all=1
         for f in "${DNS53_FILES[@]}"; do
-            curl -fsSL --connect-timeout 5 --max-time 60 "$base/$f" -o "$d/$f" 2>/dev/null || { all=0; break; }
+            [ -s "$d/$f" ] || { all=0; break; }
         done
         if [ "$all" = 1 ] && [ -n "$(tr -d '[:space:]' <"$d/VERSION")" ]; then
             VERS+=("$(tr -d '[:space:]' <"$d/VERSION")")
@@ -883,7 +903,7 @@ fetch_dns53_payload() {
              done | pick_consistent_copy)" || rc=$?
     case "$rc" in
         1) warn "dns53 组件在各镜像上内容不一致, 拒绝安装"; rm -rf "$work"; return 1 ;;
-        2) info "dns53 组件: 只有一个镜像提供了该版本, 未能交叉比对" ;;
+        2) info "dns53 组件: 只有一份可用副本 (其余镜像不可达或缓存滞后), 跳过交叉比对" ;;
     esac
     mkdir -p "$dst"
     cp "$choice"/* "$dst"/

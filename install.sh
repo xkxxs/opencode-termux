@@ -634,7 +634,8 @@ upgrade_packages() {
 
 
 # ---------- 依赖 ----------
-# 原生方案只需要 patchelf (改 interpreter) + nodejs (dns-bootstrap 探测 DNS)。
+# 原生方案只需要 patchelf (改 interpreter) + nodejs (dns-bootstrap 探测 DNS)
+# + curl + git (Web 控制台创建 git 仓库需要 git)。
 # 不需要 root, 也不需要 proot。
 install_dependencies() {
     local need=()
@@ -646,12 +647,13 @@ install_dependencies() {
         esac
     fi
     command -v curl >/dev/null || need+=(curl)
+    command -v git >/dev/null || need+=(git)
     if [ ${#need[@]} -gt 0 ]; then
         info "安装依赖: ${need[*]}"
         pkg_install "${need[@]}" || fail "依赖安装失败, 请先手动执行 pkg update && pkg upgrade"
     fi
     ensure_toolchain_works
-    ok "依赖已就绪 (patchelf $(patchelf --version 2>/dev/null | grep -oE '[0-9.]+'), node $(node --version))"
+    ok "依赖已就绪 (patchelf $(patchelf --version 2>/dev/null | grep -oE '[0-9.]+'), node $(node --version), git $(git --version 2>/dev/null | awk '{print $3}'))"
 }
 
 # 依赖装好后必须真的能跑: 系统 libc++ / openssl 过旧时, 新装的 patchelf 或 node

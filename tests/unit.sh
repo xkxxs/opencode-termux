@@ -339,6 +339,24 @@ backup_last_good
     && ok "配置为不保留时, backup_last_good 不写备份并清掉旧副本" || bad "仍生成 last-good"
 rm -f "$B/.keep-last-good"
 
+# ---------- 依赖: Web 控制台创建 git 仓库需要 git ----------
+fake="$SB/fakebin-nogit"; mkdir -p "$fake"
+printf '#!/bin/sh\necho 0.19.3\n' >"$fake/patchelf"
+printf '#!/bin/sh\necho v20.0.0\n' >"$fake/node"
+printf '#!/bin/sh\necho 10.0.0\n' >"$fake/npm"
+printf '#!/bin/sh\necho curl 8.0\n' >"$fake/curl"
+ln -sf "$(command -v grep)" "$fake/grep"
+ln -sf "$(command -v awk)" "$fake/awk"
+chmod +x "$fake/patchelf" "$fake/node" "$fake/npm" "$fake/curl"
+(
+    PATH="$fake"
+    pkg_install() { printf '%s\n' "$@" >"$SB/deps.args"; }
+    ensure_toolchain_works() { return 0; }
+    install_dependencies
+) >/dev/null 2>&1 && grep -qx git "$SB/deps.args" \
+    && ok "install_dependencies: 缺少 git 时会安装 git" \
+    || bad "install_dependencies 未安装 git"
+
 # ---------- pkg / dpkg: resolv.conf 归属冲突 ----------
 # 本项目会写 $PREFIX/etc/resolv.conf, 升级到带 resolv-conf 包的版本时 dpkg 会停下来问;
 # stdin 不是终端时直接报错, 把包留在"已解包未配置"。所以装包一律带"保留现有文件"的选项

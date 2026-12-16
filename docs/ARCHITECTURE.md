@@ -103,7 +103,7 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 | 修复 dpkg | 把之前卡在“已解包未配置”的软件包补配置完；没有则什么都不做 |
 | 存储权限 | `termux-setup-storage` 两阶段请求（已在则跳过）；未授权直接退出安装 |
 | 换源与升级 | 仅交互模式：探测各 Termux 镜像的新鲜度与速度，并实测 `.deb` 可下载（索引正常但 pool 403/404 的源会被跳过；清华 Termux 源因 IPv4 全站 403 已移除），按速度顺序尝试直到装包可用；然后 `pkg upgrade` 升级全部软件包（都带上“保留现有配置文件”的 dpkg 选项，不会停下来提问） |
-| 依赖安装 | `pkg install patchelf nodejs-lts curl`（不需要 sudo，也不需要 proot）；装完会实际跑一次 `patchelf --version` / `node --version`，若因系统运行库过旧无法启动则自动补一次 `pkg upgrade` |
+| 依赖安装 | `pkg install patchelf nodejs-lts curl git`（不需要 sudo，也不需要 proot）；装完会实际跑一次 `patchelf --version` / `node --version`，若因系统运行库过旧无法启动则自动补一次 `pkg upgrade`；`git` 供 Web 控制台创建 git 仓库使用 |
 | musl 运行库 | 从 Alpine 获取 ld-musl + libstdc++ + libgcc（已存在则跳过） |
 | 私有 loader | 复制 `ld-musl-aarch64.so.1` 到 `~/.local/opencode/`，把 `/etc/resolv.conf` 改写成 `/sdcard/.oc-resolv` |
 | DNS 修复 | 安装独立的 `dns53` 组件到 `~/.local/share/dns53`；wrapper 启动时同步 `/sdcard/.oc-resolv` |

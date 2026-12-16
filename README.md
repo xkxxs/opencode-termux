@@ -288,6 +288,7 @@ registry（例如 npmmirror）；失败时自动回退到 opencode.ai / gh-proxy
 | 任何 `pkg install` 都报错，提到 `resolv.conf (Y/I/N/O/D/Z)` 或 `resolv-conf (--configure)` | 本项目会写 `$PREFIX/etc/resolv.conf`，而 Termux 的 `resolv-conf` 包也管这个文件。升级到带这个包的版本时 dpkg 会问“用谁的”；stdin 不是终端时直接报错，把包留在“已解包未配置” | 重跑安装脚本即可修复（开头的 `repair_dpkg` 步骤）；或手动执行 `dpkg --force-confdef --force-confold --configure -a`。手动 `pkg upgrade` 时如果看到这个提问，选 `N`（保留现有文件） |
 | `pkg install` 报 `403 Forbidden` / 依赖安装失败 | 镜像索引正常，但 pool 里的 `.deb` 取不到（例如清华 Termux 源 2026-12 IPv4 全站 403，只有 IPv6 正常；apt 在 Termux 上走 IPv4） | 重跑安装器：新版本会实测 `.deb` 并在失败时换下一个源，且已移除清华 Termux 源；也可手动 `pkg change-repo` 选其他源 |
 | `opencode service set hostname 0.0.0.0` 后启动卡住，报 `Managed service port 49374 on 0.0.0.0 is already in use` | 上游 bug：`0.0.0.0` 模式下 `/api/info` 枚举网卡的 `getifaddrs` 在 Termux 上报错（HTTP 500），客户端误判服务未启动并重复拉起，第二个进程绑定同端口失败 | 不要用 `0.0.0.0`，改设手机局域网 IP：`opencode service stop && opencode service set hostname <IP>`；详见[架构文档](docs/ARCHITECTURE.md#监听-0000-会启动失败) |
+| 终端/控制台报 `无法创建终端 ENOENT ... open '.../pty/<id>/service.json'` | 内置 `opencode-pty` 把 Unix socket 硬编码在 `/tmp/opencode-pty-<uid>`，Android 的 `/tmp` 不可写 → 守护进程启动即失败，不生成 `service.json` | wrapper 已把 `OPENCODE_PTY_SOCKET_DIR` 指到 Termux 可写的 tmp；更新 wrapper 后需重启 `opencode serve`/`opencode pair` 服务进程，旧进程仍带旧环境 |
 
 ## 文档
 

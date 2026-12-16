@@ -108,7 +108,7 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 | 私有 loader | 复制 `ld-musl-aarch64.so.1` 到 `~/.local/opencode/`，把 `/etc/resolv.conf` 改写成 `/sdcard/.oc-resolv` |
 | DNS 修复 | 安装独立的 `dns53` 组件到 `~/.local/share/dns53`；wrapper 启动时同步 `/sdcard/.oc-resolv` |
 | 安装 OpenCode | opencode.ai API 查最新版（npm view / GitHub 兜底）→ 多源下载 tar.gz → **只打 interpreter** → 原生直跑验证 → 换入 |
-| 生成 wrapper | `~/.local/bin/opencode`：原生直跑、自动查版更新（默认 24 小时节流）、`opencode update`、`--rollback`、`self-update`、`opencode-shared`、关掉官方自动更新、修复 `~/.opencode/bin` PATH 陷阱 |
+| 生成 wrapper | `~/.local/bin/opencode`：原生直跑、自动查版更新（默认 24 小时节流）、`opencode update`、`--rollback`、`self-update`、`opencode-shared`、关掉官方自动更新、把 `opencode-pty` 的 socket 目录从不可写的 `/tmp` 改到 Termux tmp（`OPENCODE_PTY_SOCKET_DIR`）、修复 `~/.opencode/bin` PATH 陷阱 |
 | 写入 PATH | `~/.local/bin` 幂等写入 `~/.bashrc`；默认 shell 是 zsh（或已安装 zsh / 已有 `~/.zshrc`）时同时写入 `~/.zshrc`；并创建持久软链 `$PREFIX/bin/opencode → ~/.local/bin/opencode`，当前会话立即可用（同名文件会先备份） |
 | 验证 | `opencode --version`，并报告 loader / DNS shim |
 

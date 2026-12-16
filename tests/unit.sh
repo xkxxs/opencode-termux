@@ -9,6 +9,8 @@
 set -uo pipefail
 # 本机可能已设 OPENCODE_KEEP_LAST_GOOD=0; 测试要固定"默认行为", 由用例自己控制该变量
 unset OPENCODE_KEEP_LAST_GOOD
+# 同理, 避免外部环境里的 PTY socket 设置影响 wrapper 默认值测试
+unset OPENCODE_PTY_SOCKET_DIR
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SB="$(mktemp -d "${TMPDIR:-/tmp}/oc-unit.XXXXXX")"
 HTTP_PID=""
@@ -75,6 +77,21 @@ ts()   { local d="$1"; shift; if ( "$@" ) >/dev/null 2>&1; then ok "$d"; else ba
 # $1=描述 $2=期望退出码, 其余=命令/函数 (子 shell 里跑)
 trc()  { local d="$1" want="$2" rc=0; shift 2; ( "$@" ) >/dev/null 2>&1; rc=$?
          [ "$rc" = "$want" ] && ok "$d" || bad "$d (exit $rc, want $want)"; }
+
+# ---------- opencode-pty socket 目录 ----------
+# Android 的 /tmp 不可写; wrapper 必须把 opencode-pty 的 socket 根指向可写的 Termux tmp
+case "${OPENCODE_PTY_SOCKET_DIR:-}" in
+    /*) [ -d "$OPENCODE_PTY_SOCKET_DIR" ] && [ -w "$OPENCODE_PTY_SOCKET_DIR" ] \
+            && [ "${#OPENCODE_PTY_SOCKET_DIR}" -le 50 ] \
+            && ok "wrapper 导出 OPENCODE_PTY_SOCKET_DIR 指向可写短路径" \
+            || bad "wrapper 导出的 OPENCODE_PTY_SOCKET_DIR 不可用: ${OPENCODE_PTY_SOCKET_DIR:-<empty>}" ;;
+    *) bad "wrapper 未导出 OPENCODE_PTY_SOCKET_DIR" ;;
+esac
+# 用户显式设置的 OPENCODE_PTY_SOCKET_DIR 必须保留, 不被 wrapper 覆盖
+( export OPENCODE_PTY_SOCKET_DIR=/custom/pty-sock; source "$SB/wrapper.sh"
+  [ "$OPENCODE_PTY_SOCKET_DIR" = /custom/pty-sock ] ) >/dev/null 2>&1 \
+    && ok "wrapper 保留用户设置的 OPENCODE_PTY_SOCKET_DIR" \
+    || bad "wrapper 覆盖了用户设置的 OPENCODE_PTY_SOCKET_DIR"
 
 # ---------- 哈希 / 完整性 ----------
 # 期望值不写死, 用另一条路算: 把 base64 解回十六进制, 与 coreutils 的摘要比对

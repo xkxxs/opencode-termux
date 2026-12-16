@@ -1180,6 +1180,25 @@ MUSL_LIBS="$PREFIX/lib/musl"     # native 模式的 LD_LIBRARY_PATH
 # 得先建出来, 否则下面的 mktemp 会失败
 TMP_BASE="${TMPDIR:-$PREFIX/tmp}"
 mkdir -p "$TMP_BASE" 2>/dev/null || true
+# opencode 内置的终端守护进程 opencode-pty 把 Unix socket 目录硬编码在
+# /tmp/opencode-pty-<uid>; Android 的 /tmp 归 shell 用户, App 不可写 → daemon
+# 启动即 EACCES, 不写 service.json, 终端/控制台报 "无法创建终端 ENOENT ...
+# service.json"。0.6.0 支持 OPENCODE_PTY_SOCKET_DIR, 改指 Termux 可写的 tmp。
+# 注意 sun_path 上限 108 字节: 还要拼上 /opencode-pty-<uid>/<32hex>.sock。
+if [ -z "${OPENCODE_PTY_SOCKET_DIR:-}" ]; then
+    _pty_uid="$(id -u 2>/dev/null || printf '0')"
+    _pty_max=$((107 - 52 - ${#_pty_uid}))
+    mkdir -p "$PREFIX/tmp" 2>/dev/null || true
+    for _pty_dir in "$TMP_BASE" "$PREFIX/tmp"; do
+        case "$_pty_dir" in /*) ;; *) continue ;; esac
+        if [ -d "$_pty_dir" ] && [ -w "$_pty_dir" ] \
+           && [ "${#_pty_dir}" -le "$_pty_max" ]; then
+            export OPENCODE_PTY_SOCKET_DIR="$_pty_dir"
+            break
+        fi
+    done
+    unset _pty_uid _pty_max _pty_dir
+fi
 # DNS: musl 硬编码读 /etc/resolv.conf, Android 上该文件不存在 → 解析回退
 # 127.0.0.1:53 并超时。无 root 造不出 /etc/resolv.conf, 于是用一份私有
 # loader 副本, 把内部硬编码的路径就地改写成 $RESOLV_SHIM (详见 ensure_musl_loader)。

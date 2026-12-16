@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.16.5"
+SCRIPT_VERSION="2026.12.16.6"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
@@ -109,6 +109,9 @@ ensure_musl_loader() {
 # 保留未打补丁的副本; 验证不过就返回非零, 调用方整份重新下载。
 patch_and_verify() {
     local bin="$1"
+    # 调用方常把二进制放到 mktemp 出来的文件里 (权限 600), 先补上可执行位;
+    # 否则 exec 直接失败, 会被误判成"补丁后的产物跑不起来"。
+    chmod +x "$bin" 2>/dev/null || return 1
     patchelf --set-interpreter "$MUSL_LOADER" "$bin" 2>/dev/null || return 1
     env -u LD_PRELOAD "LD_LIBRARY_PATH=$RPATH" \
         "SSL_CERT_FILE=${SSL_CERT_FILE:-$CERT_FILE}" \
@@ -1697,6 +1700,8 @@ run_installer_from_remote() {
 patch_and_verify() {
     local bin="$1"
 
+    # 调用方可能把二进制放在 mktemp 出来的文件里 (权限 600), 先补可执行位
+    chmod +x "$bin" 2>/dev/null || return 1
     # 只打 interpreter。**不要加 --set-rpath**: patchelf 0.19.2 在加 rpath 时
     # 会写出运行时 SIGSEGV 的坏文件 (退出码却是 0)。运行库改用 LD_LIBRARY_PATH。
     # interpreter 指向私有 loader 副本 (它读 /sdcard/.oc-resolv, 见上)。

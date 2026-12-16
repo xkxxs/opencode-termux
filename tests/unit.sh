@@ -187,8 +187,8 @@ trc "download_one 两次都失败 → 1" 1 download_one "http://127.0.0.1:1/x" "
 grep -q -- '--speed-limit 1024' "$SB/curl.args" && grep -q -- '--speed-time 120' "$SB/curl.args" \
     && ok "download_one 带 1KB/s × 120s 卡死判定" || bad "download_one 缺少卡死判定参数"
 grep -q -- '--max-time' "$SB/curl.args" && bad "默认不应有总超时" || ok "默认不设总超时"
-sed -n '1p' "$SB/curl.args" | grep -q -- '-C -' && bad "第一次不应续传" || ok "第一次不续传"
-sed -n '2p' "$SB/curl.args" | grep -q -- '-C -' && ok "失败后第二次续传" || bad "第二次没有续传"
+grep -q -- '-C -' <<<"$(sed -n '1p' "$SB/curl.args")" && bad "第一次不应续传" || ok "第一次不续传"
+grep -q -- '-C -' <<<"$(sed -n '2p' "$SB/curl.args")" && ok "失败后第二次续传" || bad "第二次没有续传"
 : >"$SB/curl.args"
 OPENCODE_DOWNLOAD_MAX_TIME=60
 trc "download_one 指定总超时仍失败 → 1" 1 download_one "http://127.0.0.1:1/x" "$SB/partial2.tgz" tar deadbeef 0
@@ -248,7 +248,7 @@ r=0; out="$(printf '2.2.1 a /p/a\n2.2.1 b /p/b\n2.2.1 a /p/c\n' | pick_consisten
 [ "$r" = 1 ] && ok "pick_consistent_copy 三份里有一份不同 → 1" || bad "pcc 三份不一致 (rc=$r)"
 
 # ---------- dns53 组件: 本地镜像 ----------
-cp -r "$ROOT/dns53" "$SB/m53a"; cp -r "$ROOT/dns53" "$SB/m53b"
+cp -R "$ROOT/dns53" "$SB/m53a"; cp -R "$ROOT/dns53" "$SB/m53b"
 DNS53_RAW_BASES=("http://127.0.0.1:$PORT/m53a" "http://127.0.0.1:$PORT/m53b")
 t "fetch_dns53_payload 两镜像一致 → 成功" fetch_dns53_payload "$SB/d53"
 [ -f "$SB/d53/dns-bootstrap.js" ] && [ -f "$SB/d53/check_dns.sh" ] && [ ! -e "$SB/d53/dns53.js" ] \
@@ -324,7 +324,7 @@ dpkg() { return 0; }   # 没有卡住的包: --configure -a 不输出任何东�
 out="$(repair_dpkg)"; [ -z "$out" ] && ok "repair_dpkg: 没有卡住的包时静默" || bad "repair_dpkg 多余输出: $out"
 dpkg() { echo "Setting up resolv-conf (1.3-1) ..."; }
 out="$(repair_dpkg 2>&1)"
-printf '%s' "$out" | grep -q 'Setting up resolv-conf' && printf '%s' "$out" | grep -q '已补上' \
+grep -q 'Setting up resolv-conf' <<<"$out" && grep -q '已补上' <<<"$out" \
     && ok "repair_dpkg: 补配置并把 dpkg 的输出转述出来" || bad "repair_dpkg 输出: $out"
 unset -f dpkg
 

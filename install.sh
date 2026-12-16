@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.16.1"
+SCRIPT_VERSION="2026.12.16.2"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
@@ -900,7 +900,7 @@ install_opencode() {
     if [ -x "$REAL_BIN" ] && [ "$installed" = "$version" ]; then
         # 版本没变也要确认真的是 native: 旧版 proot-bind 安装、或系统重装 musl
         # 换掉了 loader, 都会让 interpreter 指错。能就地重打就重打, 否则重新下载。
-        if patchelf --print-interpreter "$REAL_BIN" 2>/dev/null | grep -qx "$MUSL_LOADER"; then
+        if [ "$(patchelf --print-interpreter "$REAL_BIN" 2>/dev/null)" = "$MUSL_LOADER" ]; then
             ok "已是最新版本 $version, 跳过下载"
             return
         fi
@@ -1004,7 +1004,7 @@ link_prefix_bin() {
         warn "$PREFIX/bin/opencode 已指向 $target, 备份为 $(basename "$backup")"
         mv -f "$link" "$backup" || { warn "备份失败, 跳过 $PREFIX/bin 链接"; return 1; }
     elif [ -e "$link" ]; then
-        if head -3 "$link" 2>/dev/null | grep -q 'opencode wrapper'; then
+        if grep -q 'opencode wrapper' < <(head -3 "$link" 2>/dev/null); then
             :   # 旧版 wrapper 副本, 直接替换
         else
             warn "$PREFIX/bin/opencode 已被其他程序占用, 备份为 $(basename "$backup")"
@@ -1079,7 +1079,6 @@ case "$UPDATE_CHECK_INTERVAL" in
     ''|*[!0-9]*) UPDATE_CHECK_INTERVAL=86400 ;;
 esac
 INTERP="$PREFIX/lib/ld-musl-aarch64.so.1"
-RPATH="$PREFIX/lib/musl"
 MUSL_LIBS="$PREFIX/lib/musl"     # native 模式的 LD_LIBRARY_PATH
 # 临时目录的根: 优先 $TMPDIR (Termux 总会设置), 否则 $PREFIX/tmp —— 后者不一定存在,
 # 得先建出来, 否则下面的 mktemp 会失败
@@ -1843,7 +1842,7 @@ case "${1:-}" in
         #   未设置 (或 0) → 官方默认
         # 所有子命令都接受 --standalone (2.4.3 实测)。
         if [ "${OPENCODE_STANDALONE:-0}" = "1" ] \
-           && ! printf '%s\n' "$@" | grep -qx -- '--standalone'; then
+           && ! grep -qx -- '--standalone' <<<"$(printf '%s\n' "$@")"; then
             set -- --standalone "$@"
         fi
         # 原生直跑: interp 已指向私有 musl loader, 运行库走 LD_LIBRARY_PATH。
@@ -1875,7 +1874,7 @@ SHARED_EOF
     # 排在 PATH 前面, 里面可能是跑不起来的 glibc 版; 换成 wrapper 副本
     if [ -d "$HOME_DIR/.opencode/bin" ]; then
         if [ -x "$HOME_DIR/.opencode/bin/opencode" ]; then
-            if ! head -3 "$HOME_DIR/.opencode/bin/opencode" | grep -q 'opencode wrapper'; then
+            if ! grep -q 'opencode wrapper' < <(head -3 "$HOME_DIR/.opencode/bin/opencode"); then
                 warn "检测到官方脚本残留 (~/.opencode/bin/opencode, 非 wrapper), 替换…"
             fi
             cp "$WRAPPER_PATH" "$HOME_DIR/.opencode/bin/opencode"

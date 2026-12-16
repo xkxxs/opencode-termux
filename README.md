@@ -137,14 +137,19 @@ bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/o
 | 命令 | 作用 |
 |---|---|
 | `opencode` | 启动；默认 24 小时检查一次新版本，非最新则自动更新后启动 |
+| `opencode pair` | 打印一次性配对链接，用浏览器 / App 连接本机服务；`--remote` 会经 OpenTunnel 暴露到公网（注意安全） |
+| `opencode models` | 列出当前可用的模型 |
+| `opencode -c` | 继续上一次会话 |
+| `opencode -s <session-id>` | 继续指定会话 |
+| `opencode session list` | 列出当前项目的会话 |
+| `opencode run "..."` | 非交互执行一条消息后退出 |
+| `opencode serve` | 启动 v2 API / Web 服务（`--service` 交给后台服务托管） |
+| `opencode-shared serve --service &` | 启动跨终端共享的后台服务 |
+| `opencode --standalone` | 不拉起常驻后台服务 |
 | `opencode update` | 立即检查并更新到最新版 |
 | `opencode update --force` | 已最新也强制重装 |
 | `opencode --rollback` | 回滚到上一版（last-good；`OPENCODE_KEEP_LAST_GOOD=0` 时不可用） |
 | `opencode self-update` | 更新安装脚本自身 |
-| `opencode -c` | 继续上一次会话 |
-| `opencode -s <session-id>` | 继续指定会话 |
-| `opencode --standalone` | 不拉起常驻后台服务 |
-| `opencode-shared serve --service &` | 启动跨终端共享的后台服务 |
 | `bash ~/.local/share/dns53/check_dns.sh` | DNS 一键诊断 |
 | `node ~/.local/share/dns53/dnsq.js api.deepseek.com` | 单点解析测试 |
 

@@ -7,6 +7,8 @@
 #                         否则安装器发现旁边有 dns53/ 就直接用本地的)
 #   OC_TEST_FULL=1        首步用交互模式 (含换源 + pkg upgrade), 默认用 --yes
 set -uo pipefail
+# 这条测试要验证回滚路径, 固定打开 last-good 备份 (不受本机 OPENCODE_KEEP_LAST_GOOD=0 影响)
+export OPENCODE_KEEP_LAST_GOOD=1
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 OPENCODE_DIR="$HOME/.local/opencode"
 UPDATE_API="https://opencode.ai/update/api/latest/cli/npm"
@@ -49,9 +51,9 @@ fi
     && ok "interpreter 指向私有 loader" || bad "interpreter: $(patchelf --print-interpreter "$OPENCODE_DIR/opencode" 2>&1)"
 grep -qaF '/sdcard/.oc-resolv' "$OPENCODE_DIR/ld-musl-aarch64.so.1" \
     && ok "私有 loader 已改写 DNS 路径" || bad "私有 loader 未改写"
-# 未打补丁的原件: interpreter 仍是官方的 /lib/ld-musl-aarch64.so.1
-[ "$(patchelf --print-interpreter "$OPENCODE_DIR/opencode.orig" 2>/dev/null)" = "/lib/ld-musl-aarch64.so.1" ] \
-    && ok "opencode.orig 保持官方原样" || bad "opencode.orig 被改过"
+# 不再保留未打补丁的原件: 补丁只改 interpreter, 重复施加幂等, 坏了就整份重下
+[ ! -e "$OPENCODE_DIR/opencode.orig" ] \
+    && ok "不保留 opencode.orig" || bad "仍存在 opencode.orig"
 # 本项目写 $PREFIX/etc/resolv.conf, 会与 Termux 的 resolv-conf 包撞上, 升级时 dpkg 可能停在
 # "已解包未配置" (之后每次 pkg install 都卡住)。安装器应已把这种状态修好。
 [ -z "$(dpkg --audit 2>&1)" ] && ok "没有卡在半路的软件包 (dpkg --audit 干净)" || bad "dpkg --audit: $(dpkg --audit 2>&1 | head -5)"

@@ -7,6 +7,8 @@
 # 这些数组/函数在被 source 的安装器和 wrapper 里用到, 在本文件里只赋值不读取
 # shellcheck disable=SC2034
 set -uo pipefail
+# 本机可能已设 OPENCODE_KEEP_LAST_GOOD=0; 测试要固定"默认行为", 由用例自己控制该变量
+unset OPENCODE_KEEP_LAST_GOOD
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SB="$(mktemp -d "${TMPDIR:-/tmp}/oc-unit.XXXXXX")"
 HTTP_PID=""
@@ -356,6 +358,11 @@ node --check "$ROOT/dns53/dns-bootstrap.js" 2>/dev/null && node --check "$ROOT/d
     && ok "dns53 的 js 语法正确" || bad "dns53 的 js 语法错误"
 [ ! -e "$ROOT/dns53/dns53.js" ] && [ ! -e "$ROOT/dns53/root.sh" ] && [ ! -e "$ROOT/dns53/dns53-aaaa" ] \
     && ok "root 版 dns53 文件已删除" || bad "root 版 dns53 文件仍在"
+
+# ---------- 不再保留未打补丁的原件 ----------
+# 补丁只改 interpreter, 重复施加幂等; 只留运行中的二进制, 坏了整份重新下载。
+grep -qE 'cp +[^|;]*\$(REAL_BIN|NEW_BIN|new_bin)\.orig' "$ROOT/install.sh" \
+    && bad "install.sh 仍在创建 .orig 副本" || ok "install.sh 不再创建 .orig 副本"
 
 # ---------- 镜像候选校验: 索引正常但 .deb 下不了必须判废 ----------
 MR="$SB/mirror"; mkdir -p "$MR/dists/stable/main/binary-aarch64" "$MR/pool/main/p/patchelf"

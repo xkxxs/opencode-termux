@@ -137,15 +137,16 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 
 ### 磁盘占用
 
-`~/.local/opencode` 里的二进制每份约 265MB，目前保留这些：
+`~/.local/opencode` 里只保留运行需要的文件：
 
 | 文件 | 用途 | 什么时候留 |
 |---|---|---|
 | `opencode` | 当前运行的版本（已打补丁） | 总是 |
-| `opencode.last-good` | 上一版，供回滚 | 总是 |
-| `opencode.orig` | 未打补丁的原件：重新打补丁的源文件 | 总是 |
+| `opencode.last-good` | 上一版，供回滚 | 默认；`OPENCODE_KEEP_LAST_GOOD=0` 时不保留 |
+| `ld-musl-aarch64.so.1` | 私有 musl loader | 总是 |
 
-总计约 3×265MB ≈ 800MB。
+默认约 530MB，关掉回滚副本后约 265MB。未打补丁的原件不再保留：补丁只改 interpreter，
+重复施加是幂等的；二进制损坏或补丁失效时整份重新下载。
 
 ## 存储权限（硬性前提）
 

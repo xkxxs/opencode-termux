@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.16.4"
+SCRIPT_VERSION="2026.12.16.5"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
@@ -105,15 +105,14 @@ ensure_musl_loader() {
 #   rpath + musl + Android 的组合会让这个 265MB 的 Bun 二进制一跑就 SIGSEGV
 #   (exit 139; patchelf 0.19.2 / 0.19.1 都一样)。运行库改由 wrapper 用
 #   LD_LIBRARY_PATH=$RPATH 提供。
-# $1=二进制 $2=未打补丁的原始副本
+# $1=二进制。就地打补丁: 补丁只改 interpreter, 重复施加是幂等的, 所以不需要
+# 保留未打补丁的副本; 验证不过就返回非零, 调用方整份重新下载。
 patch_and_verify() {
-    local bin="$1" orig="$2"
-    cp -f "$orig" "$bin" || return 1
+    local bin="$1"
     patchelf --set-interpreter "$MUSL_LOADER" "$bin" 2>/dev/null || return 1
     env -u LD_PRELOAD "LD_LIBRARY_PATH=$RPATH" \
         "SSL_CERT_FILE=${SSL_CERT_FILE:-$CERT_FILE}" \
-        "$bin" --version >/dev/null 2>&1 || return 1
-    return 0
+        "$bin" --version >/dev/null 2>&1
 }
 
 # ---------- 下载 ----------
@@ -947,8 +946,10 @@ install_opencode() {
     [ -n "$version" ] || fail "无法获取最新版本 (网络问题?)"
     info "最新版本: $version"
 
-    # 旧版安装器可能留下 proot 降级用的状态文件与副本; 本版本只保留 native 所需文件
-    rm -f "$REAL_BIN.orig.last-good" "$OPENCODE_DIR/.mode" "$OPENCODE_DIR/.mode.last-good" \
+    # 旧版安装器可能留下 proot 降级用的状态文件与副本; 本版本只保留 native 所需文件。
+    # .orig 也不再保留 (补丁只改 interpreter, 坏了就整份重下), 顺手删掉省 251MB。
+    rm -f "$REAL_BIN.orig" "$REAL_BIN.orig.last-good" \
+          "$OPENCODE_DIR/.mode" "$OPENCODE_DIR/.mode.last-good" \
           "$OPENCODE_DIR/.dns-mode" "$OPENCODE_DIR/.dns-fallback" 2>/dev/null || true
 
     # 私有 loader + DNS shim 每次安装都确认一遍 (自愈: 文件被删/系统升级后可恢复)。
@@ -963,14 +964,20 @@ install_opencode() {
             ok "已是最新版本 $version, 跳过下载"
             return
         fi
-        if [ -f "$REAL_BIN.orig" ]; then
-            info "现有安装不是 native 运行方式, 重新打补丁…"
-            if patch_and_verify "$REAL_BIN" "$REAL_BIN.orig"; then
-                ok "已重新打补丁 (native), 跳过下载"
-                return
-            fi
-            warn "重新打补丁失败, 改为重新下载…"
+        # 就地重打: 先复制到临时文件再打, 验证通过才替换; 失败就整份重下,
+        # 不会把正在运行的 opencode 弄成半成品。
+        info "现有安装不是 native 运行方式, 就地重新打补丁…"
+        local repatch
+        repatch=$(mktemp "$TMP_BASE/opencode.repatch.XXXXXX" 2>/dev/null) || repatch=""
+        if [ -n "$repatch" ] && cp -f "$REAL_BIN" "$repatch" \
+           && patch_and_verify "$repatch"; then
+            mv -f "$repatch" "$REAL_BIN"
+            chmod +x "$REAL_BIN"
+            ok "已就地重新打补丁 (native), 跳过下载"
+            return
         fi
+        [ -n "$repatch" ] && rm -f "$repatch"
+        warn "就地重打补丁失败, 改为重新下载…"
     fi
 
     local work
@@ -1000,12 +1007,10 @@ install_opencode() {
     [ -n "$new_bin" ] || fail "tarball 内未找到 opencode 二进制 (package/bin/opencode 或 opencode)"
     chmod +x "$new_bin"
 
-    # 留一份未打补丁的原始二进制 (之后的 update/自愈都从它重新打)
-    cp "$new_bin" "$work/opencode.orig"
-
     # 打补丁必须验证: patchelf 的退出码为 0 也可能产出坏二进制 (历史上 0.19.2
     # 加 rpath 就会 SIGSEGV), 所以补丁后直接跑 --version。
-    patch_and_verify "$new_bin" "$work/opencode.orig" \
+    # 就地打: 不再保留未打补丁的副本, 验证失败就放弃这次安装 (未动现有版本)。
+    patch_and_verify "$new_bin" \
         || fail "补丁后的二进制无法原生运行 (patchelf 产物异常或 musl 运行库缺失), 已放弃安装"
     ok "补丁验证通过: 原生直跑"
 
@@ -1014,9 +1019,6 @@ install_opencode() {
     backup_last_good
     mv -f "$new_bin" "$REAL_BIN"
     chmod +x "$REAL_BIN"
-    # 保留未打补丁的原件: 自愈 / 后续 update 需要
-    cp -f "$work/opencode.orig" "$REAL_BIN.orig"
-    chmod +x "$REAL_BIN.orig" 2>/dev/null || true
     echo "$version" > "$VERSION_FILE"
     ok "OpenCode $version 已安装 (原生直跑)"
 }
@@ -1686,15 +1688,15 @@ run_installer_from_remote() {
     return "$rc"
 }
 
-# 打补丁 + 验证。$1=二进制 $2=未打补丁的原始副本
-# 每次都从原始副本重新打, 避免上一次的产物残留。
+# 打补丁 + 验证。$1=二进制
+# 就地打: 补丁只改 interpreter, 重复施加是幂等的, 所以不保留未打补丁的副本;
+# 验证不过返回非零, 由调用方整份重新下载。
 # (历史: 曾以为 bionic 的 patchelf 0.19.2 处理不了这个二进制, 加过一条"改装 glibc 版
 #   patchelf (约 214MB)"的分支。后来查明真因是 --set-rpath, 去掉 rpath 后 bionic 版一直正常,
 #   那条分支已于 2026.12 删除; 打补丁失败时直接报错, 不再有降级运行方式。)
 patch_and_verify() {
-    local bin="$1" orig="$2"
+    local bin="$1"
 
-    cp -f "$orig" "$bin" || return 1
     # 只打 interpreter。**不要加 --set-rpath**: patchelf 0.19.2 在加 rpath 时
     # 会写出运行时 SIGSEGV 的坏文件 (退出码却是 0)。运行库改用 LD_LIBRARY_PATH。
     # interpreter 指向私有 loader 副本 (它读 /sdcard/.oc-resolv, 见上)。
@@ -1706,8 +1708,7 @@ patch_and_verify() {
     # 验证 = 原生直跑, 这才代表真正可用
     env -u LD_PRELOAD "LD_LIBRARY_PATH=$MUSL_LIBS" \
         "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" \
-        "$bin" --version >/dev/null 2>&1 && return 0
-    return 1
+        "$bin" --version >/dev/null 2>&1
 }
 
 # 是否保留上一版用于回滚。默认保留; OPENCODE_KEEP_LAST_GOOD=0 关闭,
@@ -1771,15 +1772,13 @@ do_update() {
     done
     [ -n "$NEW_BIN" ] || { echo "!! tarball 内未找到 opencode 二进制" >&2; return 1; }
     chmod +x "$NEW_BIN"
-    # 留一份未打补丁的原始二进制
-    cp "$NEW_BIN" "$TMP/opencode.orig" || return 1
 
     # 打补丁必须验证: patchelf 退出码 0 不代表产物可运行。
     # 只打 interpreter (加 rpath 会让 patchelf 0.19.2 产出 SIGSEGV 的坏文件),
-    # 运行库由 LD_LIBRARY_PATH 提供。
+    # 运行库由 LD_LIBRARY_PATH 提供。就地打, 不保留未打补丁的副本。
     echo "==> 打补丁: interpreter (运行库走 LD_LIBRARY_PATH) …"
-    if ! patch_and_verify "$NEW_BIN" "$TMP/opencode.orig"; then
-        echo "!! 补丁后的二进制无法原生运行, 已回滚(旧版保留)" >&2
+    if ! patch_and_verify "$NEW_BIN"; then
+        echo "!! 补丁后的二进制无法原生运行, 本次更新放弃 (旧版仍在运行)" >&2
         return 1
     fi
     echo "==> 补丁验证通过 (原生直跑 OK)"
@@ -1787,12 +1786,10 @@ do_update() {
     # 换入前保存上一版, 供 smoke gate 失败时回滚。
     backup_last_good
 
-    # 旧版已备份, 这里才覆盖 .orig (自愈 / 重新打补丁都用它)
-    cp -f "$TMP/opencode.orig" "$REAL_BIN.orig" 2>/dev/null || true
-    chmod +x "$REAL_BIN.orig" 2>/dev/null || true
-
     mv -f "$NEW_BIN" "$REAL_BIN" || return 1
     chmod +x "$REAL_BIN"
+    # 老版本留下的 .orig 不再需要 (补丁只改 interpreter, 坏了整份重下)
+    rm -f "$REAL_BIN.orig" "$REAL_BIN.orig.last-good" 2>/dev/null || true
     echo "$VERSION" > "$VERSION_FILE"
 
     # 换入后两道离线 gate: --version 能跑, run --help 退出 0。

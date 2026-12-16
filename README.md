@@ -196,15 +196,16 @@ bash ~/.local/share/dns53/install.sh --status     # 查看 dns53 状态
 
 ## 磁盘占用
 
-`~/.local/opencode` 里的二进制每份约 265MB，保留当前版、上一版和原件：
+`~/.local/opencode` 里只保留运行需要的文件：
 
 | 文件 | 用途 |
 |---|---|
-| `opencode` | 当前运行的版本（已打补丁） |
-| `opencode.last-good` | 上一版，供回滚 |
-| `opencode.orig` | 未打补丁的原件：重新打补丁的源文件 |
+| `opencode` | 当前运行的版本（已打补丁，约 265MB） |
+| `opencode.last-good` | 上一版，供回滚（默认保留） |
+| `ld-musl-aarch64.so.1` | 私有 musl loader（约 707KB） |
 
-总计约 3×265MB ≈ 800MB。
+默认总计约 530MB。不再保存未打补丁的原件：补丁只改 interpreter，重复施加是幂等的；
+二进制损坏或补丁失效时直接重新下载（`opencode update --force`）。
 
 如果不需要回滚，可以关掉上一版备份，省下约 265MB，也省掉每次更新复制 265MB 的写入：
 

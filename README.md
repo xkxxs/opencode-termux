@@ -148,7 +148,7 @@ bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/o
 | `opencode --standalone` | 不拉起常驻后台服务 |
 | `opencode update` | 立即检查并更新到最新版 |
 | `opencode update --force` | 已最新也强制重装 |
-| `opencode --rollback` | 回滚到上一版（last-good；`OPENCODE_KEEP_LAST_GOOD=0` 时不可用） |
+| `opencode --rollback` | 回滚到上一版（last-good；安装时选择不保留或 `OPENCODE_KEEP_LAST_GOOD=0` 时不可用） |
 | `opencode self-update` | 更新安装脚本自身 |
 | `bash ~/.local/share/dns53/check_dns.sh` | DNS 一键诊断 |
 | `node ~/.local/share/dns53/dnsq.js api.deepseek.com` | 单点解析测试 |
@@ -172,7 +172,7 @@ bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/o
 |---|---|---|
 | `OPENCODE_DOWNLOAD_SOURCE` | `auto` | `auto` / `npm` / `opencode` / `ghproxy` / `github`；`auto` 依次尝试 npm → opencode.ai → gh-proxy → GitHub |
 | `OPENCODE_DOWNLOAD_MAX_TIME` | `0` | 下载总时长上限（秒）；`0` = 不限，只按 1KB/s × 120s 判断卡死 |
-| `OPENCODE_KEEP_LAST_GOOD` | `1` | 设为 `0` 时不再保留上一版（省 265MB 和写入开销），代价是 `--rollback` 不可用 |
+| `OPENCODE_KEEP_LAST_GOOD` | `1` | 设为 `0` 时不再保留上一版（省 265MB 和写入开销），代价是 `--rollback` 不可用；始终优先于安装时的选择 |
 
 ```bash
 OPENCODE_DOWNLOAD_SOURCE=opencode opencode update --force
@@ -207,12 +207,25 @@ bash ~/.local/share/dns53/install.sh --status     # 查看 dns53 状态
 默认总计约 530MB。不再保存未打补丁的原件：补丁只改 interpreter，重复施加是幂等的；
 二进制损坏或补丁失效时直接重新下载（`opencode update --force`）。
 
-如果不需要回滚，可以关掉上一版备份，省下约 265MB，也省掉每次更新复制 265MB 的写入：
+如果不需要回滚，可以关掉上一版备份，省下约 265MB，也省掉每次更新复制 265MB 的写入。
+交互安装时会问一次「是否保留版本回滚备份?」，答案写进 `~/.local/opencode/.keep-last-good`，
+以后更新一直沿用，不需要改 shell rc。优先级：
+
+1. 环境变量 `OPENCODE_KEEP_LAST_GOOD`（`0` / `false` / `no` / `off` 关闭）
+2. 安装时写入的 `.keep-last-good`
+3. 默认保留
+
+也就是说，安装时选「不保留」后，`opencode update` 不再生成 `.last-good`（并清掉已有的）。之后想重新打开：
 
 ```bash
-export OPENCODE_KEEP_LAST_GOOD=0      # 追加到 ~/.bashrc 持久生效
-rm -f ~/.local/opencode/opencode.last-good ~/.local/opencode/.version.last-good
-opencode update                        # 之后更新不再生成 last-good
+rm -f ~/.local/opencode/.keep-last-good   # 恢复默认: 保留
+# 或重跑安装器时选「保留」
+```
+
+也可以临时覆盖一次：
+
+```bash
+OPENCODE_KEEP_LAST_GOOD=0 opencode update
 ```
 
 关闭后 `opencode --rollback` 不可用；更新过程中的 smoke 检查仍会执行，只是失败时没有自动回退。

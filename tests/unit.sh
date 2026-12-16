@@ -308,6 +308,20 @@ OPENCODE_KEEP_LAST_GOOD=0 restore_last_good \
 ( OPENCODE_KEEP_LAST_GOOD=false; ! keep_last_good ) \
     && ok "keep_last_good: false/no/off 写法也算关闭" || bad "keep_last_good 解析 false 失败"
 
+# 安装时交互选择的答案写在 .keep-last-good, 更新时照此执行; 环境变量优先于文件
+printf '0\n' >"$B/.keep-last-good"
+! keep_last_good && ok "keep_last_good: .keep-last-good=0 → 关闭" || bad "配置文件 0 未生效"
+OPENCODE_KEEP_LAST_GOOD=1 keep_last_good \
+    && ok "keep_last_good: 环境变量 1 覆盖文件 0" || bad "环境变量未覆盖配置文件"
+printf '1\n' >"$B/.keep-last-good"
+keep_last_good && ok "keep_last_good: .keep-last-good=1 → 保留" || bad "配置文件 1 未生效"
+printf '0\n' >"$B/.keep-last-good"
+printf 'BIN-y' >"$B/opencode"; printf 'BIN-old' >"$B/opencode.last-good"
+backup_last_good
+[ ! -e "$B/opencode.last-good" ] \
+    && ok "配置为不保留时, backup_last_good 不写备份并清掉旧副本" || bad "仍生成 last-good"
+rm -f "$B/.keep-last-good"
+
 # ---------- pkg / dpkg: resolv.conf 归属冲突 ----------
 # 本项目会写 $PREFIX/etc/resolv.conf, 升级到带 resolv-conf 包的版本时 dpkg 会停下来问;
 # stdin 不是终端时直接报错, 把包留在"已解包未配置"。所以装包一律带"保留现有文件"的选项

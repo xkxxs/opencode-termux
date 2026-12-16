@@ -126,8 +126,10 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 任一失败就回滚，不会留下“装好了但跑不起来”的版本。手动回滚：`opencode --rollback`。
 同一时间只保留 **一份** 上一版（N-1），每次更新覆盖，不会越攒越多。
 
-不想保留回滚副本时设 `OPENCODE_KEEP_LAST_GOOD=0`（追加到 `~/.bashrc` 持久生效）：
-`backup_last_good` 直接跳过并清掉已有的 `.last-good`，省下约 265MB 和每次更新复制
+不想保留回滚副本时，交互安装时会问一次「是否保留版本回滚备份?」，选择写入
+`~/.local/opencode/.keep-last-good`，之后更新一直沿用。优先级：环境变量
+`OPENCODE_KEEP_LAST_GOOD` > `.keep-last-good` > 默认保留。
+关闭后 `backup_last_good` 直接跳过并清掉已有的 `.last-good`，省下约 265MB 和每次更新复制
 265MB 的写入；smoke 检查照跑，但失败时没有自动回退，`opencode --rollback` 会明确提示已关闭。
 
 > ⚠️ 用 `opencode update`（或 `upgrade`），**不要**让官方自己更新：
@@ -142,7 +144,7 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 | 文件 | 用途 | 什么时候留 |
 |---|---|---|
 | `opencode` | 当前运行的版本（已打补丁） | 总是 |
-| `opencode.last-good` | 上一版，供回滚 | 默认；`OPENCODE_KEEP_LAST_GOOD=0` 时不保留 |
+| `opencode.last-good` | 上一版，供回滚 | 默认；安装时选不保留或 `OPENCODE_KEEP_LAST_GOOD=0` 时不保留 |
 | `ld-musl-aarch64.so.1` | 私有 musl loader | 总是 |
 
 默认约 530MB，关掉回滚副本后约 265MB。未打补丁的原件不再保留：补丁只改 interpreter，

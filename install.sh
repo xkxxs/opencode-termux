@@ -37,10 +37,12 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.16.6"
+SCRIPT_VERSION="2026.12.16.7"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
+# 安装时交互选择的"是否保留回滚备份", 供 wrapper 更新时读取 (环境变量优先)
+KEEP_FILE="$OPENCODE_DIR/.keep-last-good"
 WRAPPER_PATH="$HOME_DIR/.local/bin/opencode"
 # 本脚本所在目录: 有本地仓库时优先使用仓库里的 dns53/ 组件
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
@@ -916,13 +918,18 @@ install_dns53() {
     if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
 }
 
-# 是否保留上一版用于回滚。默认保留; OPENCODE_KEEP_LAST_GOOD=0 关闭,
-# 省掉一份 265MB 副本和每次更新的写入开销, 代价是更新失败时无法 --rollback。
+# 是否保留上一版用于回滚。优先级:
+#   OPENCODE_KEEP_LAST_GOOD 环境变量 > 安装时的选择 ($OPENCODE_DIR/.keep-last-good) > 默认保留。
+# 关闭后省掉一份 265MB 副本和每次更新的写入开销, 代价是更新失败时无法 --rollback。
 keep_last_good() {
-    case "${OPENCODE_KEEP_LAST_GOOD:-1}" in
+    case "${OPENCODE_KEEP_LAST_GOOD:-}" in
         0|false|no|off) return 1 ;;
-        *) return 0 ;;
+        1|true|yes|on) return 0 ;;
     esac
+    case "$(cat "$OPENCODE_DIR/.keep-last-good" 2>/dev/null)" in
+        0|false|no|off) return 1 ;;
+    esac
+    return 0
 }
 
 # 换入新版本之前, 把当前的二进制 / 版本号存成 last-good (供回滚)。
@@ -1127,12 +1134,17 @@ write_wrapper() {
 #   OPENCODE_DOWNLOAD_MAX_TIME=0
 #                               下载总时长上限 (秒); 0 = 不限 (默认)
 #                               连续 120 秒低于 1KB/s 会自动换源
+#   OPENCODE_KEEP_LAST_GOOD=0   更新前不保留上一版 (省 265MB 和写入), --rollback 不可用;
+#                               未设置时读取安装时的选择
+#                               (~/.local/opencode/.keep-last-good), 默认保留
 # ============================================================
 set -euo pipefail
 
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="$HOME"
 BIN_DIR="$HOME_DIR/.local/opencode"
+# keep_last_good 与安装器共用同一份配置文件名 ($OPENCODE_DIR/.keep-last-good)
+OPENCODE_DIR="$BIN_DIR"
 REAL_BIN="$BIN_DIR/opencode"
 VERSION_FILE="$BIN_DIR/.version"
 # 启动检查的节流时间戳。持久化在磁盘上, 不是进程内计时器:
@@ -1716,13 +1728,18 @@ patch_and_verify() {
         "$bin" --version >/dev/null 2>&1
 }
 
-# 是否保留上一版用于回滚。默认保留; OPENCODE_KEEP_LAST_GOOD=0 关闭,
-# 省掉一份 265MB 副本和每次更新的写入开销, 代价是更新失败时无法 --rollback。
+# 是否保留上一版用于回滚。优先级:
+#   OPENCODE_KEEP_LAST_GOOD 环境变量 > 安装时的选择 ($OPENCODE_DIR/.keep-last-good) > 默认保留。
+# 关闭后省掉一份 265MB 副本和每次更新的写入开销, 代价是更新失败时无法 --rollback。
 keep_last_good() {
-    case "${OPENCODE_KEEP_LAST_GOOD:-1}" in
+    case "${OPENCODE_KEEP_LAST_GOOD:-}" in
         0|false|no|off) return 1 ;;
-        *) return 0 ;;
+        1|true|yes|on) return 0 ;;
     esac
+    case "$(cat "$OPENCODE_DIR/.keep-last-good" 2>/dev/null)" in
+        0|false|no|off) return 1 ;;
+    esac
+    return 0
 }
 
 # 换入新版本之前, 把当前的二进制 / 版本号存成 last-good (供回滚)。
@@ -1858,7 +1875,7 @@ case "${1:-}" in
         ;;
     --rollback|rollback)
         if ! keep_last_good; then
-            echo "!! 已关闭回滚备份 (OPENCODE_KEEP_LAST_GOOD=0), 没有 last-good 可回滚" >&2
+            echo "!! 已关闭回滚备份 (安装时选择不保留, 或 OPENCODE_KEEP_LAST_GOOD=0), 没有 last-good 可回滚" >&2
             exit 1
         fi
         if restore_last_good; then
@@ -2093,6 +2110,40 @@ ensure_storage_permission() {
     return 1
 }
 
+# 交互安装时问一次是否保留回滚备份, 结果写入 $KEEP_FILE (不动 shell rc)。
+# 环境变量 OPENCODE_KEEP_LAST_GOOD 已显式指定时不提问, 且始终优先于文件。
+# 默认值跟随上次选择, 第一次安装默认保留。
+ask_keep_last_good() {
+    [ "${NONINTERACTIVE:-0}" = "1" ] && return 0
+    if [ -n "${OPENCODE_KEEP_LAST_GOOD:-}" ]; then
+        info "回滚备份: 跟随 OPENCODE_KEEP_LAST_GOOD=$OPENCODE_KEEP_LAST_GOOD"
+        return 0
+    fi
+    local ans="" def="y" hint="[Y/n]"
+    keep_last_good || { def="n"; hint="[y/N]"; }
+    mkdir -p "$OPENCODE_DIR" 2>/dev/null || true
+    info "保留上一版才能 opencode --rollback; 每份约 265MB, 关闭可省存储和每次更新的写入。"
+    printf '是否保留版本回滚备份? %s: ' "$hint"
+    { read -r ans </dev/tty; } 2>/dev/null || ans=""
+    [ -n "$ans" ] || ans="$def"
+    case "$ans" in
+        [nN]*)
+            if printf '0\n' >"$KEEP_FILE" 2>/dev/null; then
+                ok "已关闭回滚备份 (opencode --rollback 不可用)"
+            else
+                warn "写入 $KEEP_FILE 失败, 本次仍按环境变量/默认值处理"
+            fi
+            ;;
+        *)
+            if printf '1\n' >"$KEEP_FILE" 2>/dev/null; then
+                ok "已开启回滚备份 (保留上一版)"
+            else
+                warn "写入 $KEEP_FILE 失败, 本次仍按环境变量/默认值处理"
+            fi
+            ;;
+    esac
+}
+
 # ---------- 主流程 ----------
 main() {
     NONINTERACTIVE=0
@@ -2111,6 +2162,8 @@ main() {
         ensure_storage_permission 0 && STORAGE_OK=1 || true
     else
         ensure_storage_permission && STORAGE_OK=1 || true
+        # 先把这一个选择问掉, 再跑耗时的换源/升级
+        if [ "$STORAGE_OK" = "1" ]; then ask_keep_last_good; fi
         fix_mirror
         upgrade_packages
     fi

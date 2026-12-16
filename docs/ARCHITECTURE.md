@@ -7,15 +7,13 @@
 
 - [整体思路](#整体思路)
 - [组件构成](#组件构成)
-- [为什么不用 proot](#为什么不用-proot)
 - [私有 loader 与 DNS 路径](#私有-loader-与-dns-路径)
 - [下载与校验策略](#下载与校验策略)
 - [安装流程](#安装流程)
 - [更新与回滚](#更新与回滚)
-- [存储权限不可用时（DNS 自动降级）](#存储权限不可用时dns-自动降级)
+- [存储权限（硬性前提）](#存储权限硬性前提)
 - [安装脚本自身的更新](#安装脚本自身的更新)
 - [dns53 独立组件](#dns53-独立组件)
-- [root 判定](#root-判定)
 - [后台服务](#后台服务)
 - [历史会话](#历史会话)
 - [V1 → V2](#v1--v2)
@@ -61,27 +59,6 @@ SHA-256 相同，因此切换这三个源时也可续传。
 它判定 musl 靠 `/etc/alpine-release` 或 `ldd --version | grep musl`，
 Termux 两个都不满足，会给你装 **glibc 版**，直接跑不起来。本脚本写死 musl 变体。
 
-## 为什么不用 proot
-
-以前无 root 只能靠 proot 把运行库和 `resolv.conf` 绑到标准路径，代价是：
-
-- 每次启动多一层 ptrace 拦截（慢）；
-- 后台服务在 proot 下退出时会卡住（只能退回 `--standalone`）；
-- 部分机型的 seccomp 会拦 `epoll_pwait2`，还要额外伪装内核版本。
-
-现在两步就够了：
-
-1. **不打 rpath。** `patchelf --set-rpath` 配 musl 在 Android 上会让这个 265MB 的
-   Bun 二进制一跑就 SIGSEGV（exit 139）。运行库改用 `LD_LIBRARY_PATH` 提供。
-2. **私有 loader + 短路径。** musl 把 `/etc/resolv.conf` 编译死在 loader 里，而
-   Android 的 `/etc` 是只读的 `/system/etc`。无 root 又不能监听 53 端口。
-   于是复制一份 loader，把字符串原地改成 `/sdcard/.oc-resolv`——字符串后面只有
-   6 个 NUL 填充字节，最长 22 字符，app 私有目录的路径都更长，**只有 `/sdcard` 够短**。
-   wrapper 每次启动把真实 DNS 配置同步到这个文件。
-
-所以需要**共享存储权限**（安装脚本会自动请求）。proot 代码只作为极端情况的兜底保留，
-正常路径完全不会用到。
-
 ## 私有 loader 与 DNS 路径
 
 Android 上没有 `/etc/resolv.conf`，musl 的解析器会回退到 `127.0.0.1:53`；普通应用无法监听
@@ -97,7 +74,8 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 
 - loader 里编译死的路径被原地改成 `/sdcard/.oc-resolv`，长度刚好放得下。
 - 系统自带的 `ld-musl-aarch64.so.1` **不动**，其他程序不受影响。
-- 有 root 时可选走 dns53（`127.0.0.1:53`），不经过这个文件。
+- **不打 rpath**：`patchelf --set-rpath` 配 musl 在 Android 上会让这个 265MB 的
+  Bun 二进制一跑就 SIGSEGV（exit 139）。运行库改用 `LD_LIBRARY_PATH` 提供。
 - 安全性分析见 [SECURITY.md](SECURITY.md)。
 
 ## 下载与校验策略
@@ -123,16 +101,16 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 |---|---|
 | 环境检查 | 仅支持 Termux + aarch64 |
 | 修复 dpkg | 把之前卡在“已解包未配置”的软件包补配置完；没有则什么都不做 |
-| 存储权限 | `termux-setup-storage` 两阶段请求（已在则跳过），DNS 配置需要 `/sdcard` 可写 |
+| 存储权限 | `termux-setup-storage` 两阶段请求（已在则跳过）；未授权直接退出安装 |
 | 换源与升级 | 仅交互模式：探测各 Termux 镜像的新鲜度与速度，选一个写入 `sources.list`；然后 `pkg upgrade` 升级全部软件包（都带上“保留现有配置文件”的 dpkg 选项，不会停下来提问） |
-| 依赖安装 | `pkg install patchelf nodejs-lts curl`（不需要 sudo，也不需要 proot） |
+| 依赖安装 | `pkg install patchelf nodejs-lts curl`（不需要 sudo，也不需要 proot）；装完会实际跑一次 `patchelf --version` / `node --version`，若因系统运行库过旧无法启动则自动补一次 `pkg upgrade` |
 | musl 运行库 | 从 Alpine 获取 ld-musl + libstdc++ + libgcc（已存在则跳过） |
 | 私有 loader | 复制 `ld-musl-aarch64.so.1` 到 `~/.local/opencode/`，把 `/etc/resolv.conf` 改写成 `/sdcard/.oc-resolv` |
-| DNS 修复 | 安装独立的 `dns53` 组件到 `~/.local/share/dns53`；wrapper 启动时同步 `/sdcard/.oc-resolv`；没有存储权限时自动降级到 proot 模式（不依赖 `/sdcard`） |
+| DNS 修复 | 安装独立的 `dns53` 组件到 `~/.local/share/dns53`；wrapper 启动时同步 `/sdcard/.oc-resolv` |
 | 安装 OpenCode | opencode.ai API 查最新版（npm view / GitHub 兜底）→ 多源下载 tar.gz → **只打 interpreter** → 原生直跑验证 → 换入 |
 | 生成 wrapper | `~/.local/bin/opencode`：原生直跑、自动查版更新（默认 24 小时节流）、`opencode update`、`--rollback`、`self-update`、`opencode-shared`、关掉官方自动更新、修复 `~/.opencode/bin` PATH 陷阱 |
 | 写入 PATH | `~/.local/bin` 幂等写入 `~/.bashrc`；默认 shell 是 zsh（或已安装 zsh / 已有 `~/.zshrc`）时同时写入 `~/.zshrc`；并创建持久软链 `$PREFIX/bin/opencode → ~/.local/bin/opencode`，当前会话立即可用（同名文件会先备份） |
-| 验证 | `opencode --version`，并报告运行模式 / DNS 模式 / loader / DNS shim |
+| 验证 | `opencode --version`，并报告 loader / DNS shim |
 
 ## 更新与回滚
 
@@ -143,8 +121,8 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 想立即检查用 `OPENCODE_UPDATE_CHECK_INTERVAL=0 opencode`（或直接 `opencode update`），
 完全关闭用 `OPENCODE_NO_AUTO_UPDATE=1 opencode`。
 
-每次更新前会把当前版本保留为 `opencode.last-good`（连同 `.version.last-good` /
-`.mode.last-good`）；换入后自动跑 `--version` 和 `run --help` 两道离线检查，
+每次更新前会把当前版本保留为 `opencode.last-good`（连同 `.version.last-good`）；
+换入后自动跑 `--version` 和 `run --help` 两道离线检查，
 任一失败就回滚，不会留下“装好了但跑不起来”的版本。手动回滚：`opencode --rollback`。
 同一时间只保留 **一份** 上一版（N-1），每次更新覆盖，不会越攒越多。
 
@@ -161,30 +139,21 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 |---|---|---|
 | `opencode` | 当前运行的版本（已打补丁） | 总是 |
 | `opencode.last-good` | 上一版，供回滚 | 总是 |
-| `opencode.orig` | 未打补丁的原件：重新打补丁的源文件；proot DNS 模式下实际运行它 | 总是 |
-| `opencode.orig.last-good` | 上一版的原件，只在 proot DNS 模式回滚时用来还原 `opencode.orig` | **仅 proot DNS 模式** |
+| `opencode.orig` | 未打补丁的原件：重新打补丁的源文件 | 总是 |
 
-所以有存储权限的设备（sdcard 模式）占约 3×265MB ≈ 800MB，没有存储权限的设备（proot DNS 模式）多一份 ≈ 1.06GB。权限恢复后再次更新时，多余的 `opencode.orig.last-good` 会被自动清掉。
+总计约 3×265MB ≈ 800MB。
 
-## 存储权限不可用时（DNS 自动降级）
+## 存储权限（硬性前提）
 
-默认方案是用私有 musl loader 直接读 `/sdcard/.oc-resolv`，这需要 Termux 的存储权限。
-拿不到时（用户拒绝、设备限制、或权限后来被收回），wrapper 会**自动**切到 proot 模式：
+私有 musl loader 直接读 `/sdcard/.oc-resolv`，这需要 Termux 的共享存储权限。
 
-- 用未打补丁的 `~/.local/opencode/opencode.orig`
-- 由 `proot` 把 `$PREFIX/etc/resolv.conf` 绑到 `/etc/resolv.conf`
-- 全程不依赖 `/sdcard`
+- **安装时**：`termux-setup-storage` 两阶段请求，用户拒绝则安装器直接退出；
+- **运行时**：每次启动只做一次本地写探测，**不联网、不弹窗**；不可写就直接报错退出，
+  不会带着坏 DNS 硬跑；
+- 安卓不会主动收回存储权限，只有用户手动关闭才会丢。重新允许后即可恢复，
+  不需要重装。
 
-细节：
-
-- 每次启动只做一次本地写探测，**不联网、不弹窗**；模式记在 `~/.local/opencode/.dns-mode`
-- 切换时提示一次，之后不刷屏
-- 之后授予存储权限（`termux-setup-storage`），下次启动会**自动切回** sdcard 模式，不需要重装
-- proot 模式默认附加 `--standalone`（该模式下后台服务的客户端退出会卡住）
-- 强制指定：`OPENCODE_DNS_MODE=sdcard|proot|auto`（默认 `auto`）
-
-安装时如果存储权限被拒绝，安装器会自动 `pkg install proot` 并把 DNS 模式设为 `proot`，
-不会再出现“显示安装成功、实际 DNS 不通”的假成功。
+不存在 proot 降级或其他运行方式。
 
 ## 安装脚本自身的更新
 
@@ -216,51 +185,21 @@ DNS 兜底不再写进任何 agent 目录（旧版放在 `~/.local/bin` / `~/.co
 
 ```
 ~/.local/share/dns53/
-├── dns53.js            # 有 root: 本地 53 端口转发器
-├── dns-bootstrap.js    # 无 root: 实测校验后写 resolv.conf
+├── dns-bootstrap.js    # 实测校验后写 resolv.conf
 ├── dnsq.js             # 单点解析测试
 ├── check_dns.sh        # 一键诊断
-├── dns53-aaaa          # AAAA 屏蔽开关: on|off|status
 ├── install.sh          # 安装/升级器
-├── root.sh             # root 后端探测 (sudo / su)
 ├── VERSION             # 组件版本
-└── logs/               # dns53.log / dns-bootstrap.log
+└── logs/               # dns-bootstrap.log
 ```
 
 - 删除 `~/.codex`、`~/.config/opencode` 等 agent 目录**不会**影响 DNS。
 - 安装/升级：`bash ~/.local/share/dns53/install.sh`
 - 查看状态：`bash ~/.local/share/dns53/install.sh --status`
 - 卸载（只删组件，不动 agent 目录）：`bash ~/.local/share/dns53/install.sh --uninstall`
-- AAAA 开关：`bash ~/.local/share/dns53/dns53-aaaa off`
 - 版本保护：安装器默认拒绝用旧版本覆盖新版本，`--force` 可强制。
-
-## root 判定
-
-dns53 需要 root 才能监听 `127.0.0.1:53`。Android 上**有 root 不等于装了 Termux 的 `sudo` 包**
-（Magisk / KernelSU 只提供 `su`），所以判定按能力顺序进行，并缓存结果：
-
-| 顺序 | 条件 | 执行方式 |
-|---|---|---|
-| 1 | `id -u` 为 0 | 直接执行 |
-| 2 | `sudo -n true` 成功 | `sudo -n`（不弹窗） |
-| 3 | `su -c 'id -u'` 返回 0 | `su -c` |
-| 4 | 都不满足 | 无 root → `dns-bootstrap` |
-
-探测结果缓存在 `~/.local/share/dns53/.root_mode`（`direct|sudo|su|none`），避免每次开 shell
-都去探测 `su` 触发授权弹窗。root 状态变化后，重跑 `bash ~/.local/share/dns53/install.sh --status`
-会重新探测并更新缓存。
-
-> `su -c` 首次会弹 Magisk/KernelSU 授权框，授权一次（建议选“永久”）后不再弹。
-> 不想看到弹窗也可以 `pkg install sudo`，走第 2 条。
-
-root 模式下 dns53 每 20 秒写一次心跳 `~/.local/share/dns53/.alive`，wrapper 启动时：
-
-- 心跳新鲜（90s 内）→ 把 musl 实际读取的 `/sdcard/.oc-resolv` 写成 `nameserver 127.0.0.1`，
-  所有请求走 dns53（带多上游故障转移与 AAAA 屏蔽）
-- 心跳缺失/过期（dns53 没起来、被杀、53 端口被占）→ 自动回退到 `dns-bootstrap`
-  实测出的可用上游 DNS，不会因为「有 root 但 dns53 挂了」导致整个 DNS 失效
-
-`.bashrc` / `.zshrc` 钩子（zsh 用户）也用同一个心跳判断，不再每次开 shell 都 `su pgrep`。
+- 2.3.0 起移除了 root 常驻转发器；升级时会自动清掉旧的 `dns53.js` / `root.sh` / `dns53-aaaa`
+  以及 `.bashrc` / `.zshrc` 里的自启钩子。
 
 ## 后台服务
 
@@ -273,26 +212,6 @@ V2 默认会拉起一个**后台服务**（`opencode serve --service`，默认�
 ```bash
 opencode --standalone        # 或 OPENCODE_STANDALONE=1 由 wrapper 自动附加
 ```
-
-### proot-bind 兜底模式下默认走 standalone
-
-正常安装都是 `native` 模式（`cat ~/.local/opencode/.mode`），只有原生直跑验证失败时
-才会退到 **proot-bind**。该模式下 wrapper 会**自动附加 `--standalone`**，原因：
-
-该模式下后台服务虽然能起来、也能正常返回结果，但**客户端干完活不退出** ——
-表现为 TUI 里 `/exit` 或 Ctrl+C 之后一直停在 "Starting background server…"，
-只能杀进程。实测对比（真 pty，发 Ctrl+C 计时）：
-
-| 模式 | Ctrl+C 之后 |
-|---|---|
-| `--standalone` | **0.6 秒干净退出** |
-| 后台服务 | 29 秒仍未退出，只能强杀 |
-
-代价：每次启动重新起一次进程内服务，不能跨终端共享同一个会话实例。
-想强行用后台服务：`OPENCODE_STANDALONE=0 opencode`。
-
-> `native` 模式（patchelf 正常时）仍用官方默认的后台服务。若你遇到同样的
-> 退出卡住，加 `OPENCODE_STANDALONE=1` 即可。
 
 ### 共享服务
 
@@ -398,8 +317,8 @@ opencode --continue         # 同 -c
 
 ## 已知限制
 
-- **磁盘占用**：保留当前版、上一版和原件，约 800MB–1.06GB。
-- **共享存储依赖**：默认 DNS 方案需要 `/sdcard` 可写；没有权限会自动降级到 proot。
+- **磁盘占用**：保留当前版、上一版和原件，约 800MB。
+- **共享存储依赖**：DNS 方案需要 `/sdcard` 可写，存储权限是硬性前提；未授权则拒绝安装/启动。
 - **监听 0.0.0.0**：opencode v2.4.6 在 Termux 上会因 `getifaddrs` 失败误报端口占用，
   需改用局域网 IP（见[后台服务](#监听-0000-会启动失败)）。
 - **供应链**：多镜像交叉校验能挡住单点篡改，但挡不住所有镜像一致被改；尚未做发布签名。

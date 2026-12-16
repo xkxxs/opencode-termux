@@ -24,10 +24,9 @@ ok()   { N=$((N + 1)); echo "ok $N - $*"; }
 bad()  { N=$((N + 1)); FAILED=$((FAILED + 1)); echo "not ok $N - $*"; }
 # $1=描述, 其余=命令: 退出码为 0 记通过 (输出原样显示)
 t()    { local d="$1"; shift; if "$@"; then ok "$d"; else bad "$d (exit $?)"; fi; }
-mode() { cat "$OPENCODE_DIR/.mode" 2>/dev/null; }
 ver()  { OPENCODE_NO_AUTO_UPDATE=1 opencode --version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1; }
 
-echo "== 安装前: $(ver) (模式 $(mode))"
+echo "== 安装前: $(ver)"
 LATEST="$(curl -fsSL --max-time 20 "$UPDATE_API" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | head -1)"
 [ -n "$LATEST" ] || LATEST="$(npm view @opencode/cli version 2>/dev/null | tail -1)"
 echo "== 最新版: ${LATEST:-未知}"
@@ -38,7 +37,8 @@ if [ "${OC_TEST_FULL:-0}" = "1" ]; then
 else
     t "install.sh --yes" bash "$WORK/install.sh" --yes </dev/null
 fi
-[ "$(mode)" = native ] && ok "运行模式 native" || bad "运行模式: $(mode)"
+[ ! -e "$OPENCODE_DIR/.mode" ] && [ ! -e "$OPENCODE_DIR/.dns-mode" ] \
+    && ok "没有旧版模式状态文件" || bad "仍存在 .mode / .dns-mode"
 [ "$(cat "$OPENCODE_DIR/.version" 2>/dev/null)" = "$LATEST" ] \
     && ok "已装到最新版 $LATEST" || bad "版本: $(cat "$OPENCODE_DIR/.version" 2>/dev/null)"
 [ "$(ver)" = "$LATEST" ] && ok "opencode --version 报 $LATEST" || bad "opencode --version 报 $(ver)"
@@ -74,46 +74,17 @@ t "opencode models 能取到模型列表" bash -c '
     [ "$(timeout 90 opencode models 2>/dev/null | wc -l)" -ge 3 ]
 '
 
-# 4) DNS 模式决定要不要留 .orig.last-good (265MB): 只有 proot DNS 模式 (运行未打补丁的 .orig)
-#    的回滚才用得到它。用 OPENCODE_DNS_MODE 强制切换, 不依赖真实的权限变化
+# 4) 单一运行方式: 不应再有 proot / root 相关的文件与状态
 [ ! -e "$OPENCODE_DIR/opencode.orig.last-good" ] \
-    && ok "sdcard 模式: 不留 opencode.orig.last-good" || bad "sdcard 模式下仍有 opencode.orig.last-good"
-t "proot DNS 模式下 opencode update --force" env OPENCODE_DNS_MODE=proot opencode update --force
-[ -f "$OPENCODE_DIR/opencode.orig.last-good" ] && cmp -s "$OPENCODE_DIR/opencode.orig" "$OPENCODE_DIR/opencode.orig.last-good" \
-    && ok "proot 模式: 留下 opencode.orig.last-good" || bad "proot 模式下缺少 opencode.orig.last-good"
-printf 'tampered\n' >>"$OPENCODE_DIR/opencode.orig"
-t "proot DNS 模式下 opencode --rollback" env OPENCODE_DNS_MODE=proot opencode --rollback
-[ "$(sha256sum <"$OPENCODE_DIR/opencode.orig")" = "$(sha256sum <"$OPENCODE_DIR/opencode.orig.last-good")" ] \
-    && ok "proot 模式回滚: .orig 跟着还原" || bad "回滚后 .orig 没有还原"
-t "sdcard 模式下再更新 (应清掉那份副本)" opencode update --force
-[ ! -e "$OPENCODE_DIR/opencode.orig.last-good" ] \
-    && ok "回到 sdcard 模式: opencode.orig.last-good 被清掉" || bad "sdcard 模式下副本仍在"
+    && ok "不留 opencode.orig.last-good" || bad "仍存在 opencode.orig.last-good"
+[ ! -e "$HOME/.local/share/dns53/dns53.js" ] && [ ! -e "$HOME/.local/share/dns53/root.sh" ] \
+    && ok "dns53 只保留 bootstrap 方案" || bad "dns53 root 文件仍在"
+t "重复 update --force" opencode update --force
+[ "$(patchelf --print-interpreter "$OPENCODE_DIR/opencode" 2>/dev/null)" = "$OPENCODE_DIR/ld-musl-aarch64.so.1" ] \
+    && ok "更新后 interpreter 仍指向私有 loader" || bad "更新后 interpreter 改变"
 [ "$(ver)" = "$LATEST" ] && ok "结束时仍是 $LATEST" || bad "结束时版本: $(ver)"
 
-# 5) proot 路径 (装了 proot 才测): DNS 降级模式运行未打补丁的 .orig; proot-bind 运行模式。
-#    两条都慢 (ptrace), 只验"能启动 + 能联网"
-if command -v proot >/dev/null 2>&1; then
-    t "proot DNS 模式能启动" env OPENCODE_DNS_MODE=proot OPENCODE_NO_AUTO_UPDATE=1 timeout 180 opencode --version
-    t "proot DNS 模式能联网" bash -c '
-        [ "$(OPENCODE_DNS_MODE=proot timeout 240 opencode models 2>/dev/null | wc -l)" -ge 3 ]
-    '
-    cp "$OPENCODE_DIR/.mode" "$OPENCODE_DIR/.mode.test-bak" 2>/dev/null
-    echo proot-bind >"$OPENCODE_DIR/.mode"
-    t "proot-bind 运行模式能启动" env OPENCODE_NO_AUTO_UPDATE=1 timeout 180 opencode --version
-    t "proot-bind 运行模式能联网" bash -c '
-        [ "$(timeout 240 opencode models 2>/dev/null | wc -l)" -ge 3 ]
-    '
-    if [ -f "$OPENCODE_DIR/.mode.test-bak" ]; then
-        mv -f "$OPENCODE_DIR/.mode.test-bak" "$OPENCODE_DIR/.mode"
-    else
-        echo native >"$OPENCODE_DIR/.mode"
-    fi
-    [ "$(mode)" = native ] && ok "运行模式已恢复 native" || bad "运行模式未恢复: $(mode)"
-else
-    echo "# (未安装 proot, 跳过 proot 路径)"
-fi
-
-# 6) --standalone 可以安全地加在任何子命令前 (以前靠一张写死的排除表绕开, 上游加子命令就会坏)
+# 5) --standalone 可以安全地加在任何子命令前 (以前靠一张写死的排除表绕开, 上游加子命令就会坏)
 t "OPENCODE_STANDALONE=1 + 子命令 api 能正常运行" bash -c '
     OPENCODE_STANDALONE=1 OPENCODE_NO_AUTO_UPDATE=1 timeout 90 opencode api GET /config 2>/dev/null | grep -qi "<!doctype html>"
 '

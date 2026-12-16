@@ -29,7 +29,6 @@
 #   无 root 又不能监听 53 端口。解法: 私有 loader 副本里把该字符串原地改成
 #   /sdcard/.oc-resolv (够短且 App 可写), wrapper 每次启动同步真实 DNS 配置。
 #   因此安装时必须拿到共享存储权限 (termux-setup-storage 两阶段, 见下)。
-#   proot 只作为极端情况的兜底, 正常路径完全不使用。
 # ============================================================
 set -euo pipefail
 
@@ -38,13 +37,10 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.06.1"
-# 本次安装选定的 DNS 模式: sdcard (默认) / proot (无存储权限)
-DNS_MODE_DEFAULT="sdcard"
+SCRIPT_VERSION="2026.12.16.1"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
-MODE_FILE="$OPENCODE_DIR/.mode"   # native (patchelf) / proot-bind
 WRAPPER_PATH="$HOME_DIR/.local/bin/opencode"
 # 本脚本所在目录: 有本地仓库时优先使用仓库里的 dns53/ 组件
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
@@ -73,60 +69,6 @@ ok()   { echo -e "${GRN}✓${NC} $*"; }
 info() { echo -e "${BLU}▸${NC} $*"; }
 warn() { echo -e "${YEL}⚠${NC} $*"; }
 fail() { echo -e "${RED}✗${NC} $*"; exit 1; }
-
-# ---------- proot 兜底 (含 Bun 的 epoll_pwait2 段错误规避) ----------
-# V2 是 Bun 编译的单文件二进制。Bun 在"报告的内核 >= 5.11"时会走
-# epoll_pwait2, 而该 syscall 在部分内核返回 ENOSYS 时 Bun 没有兜底 →
-# 空指针 → SIGSEGV (signal 11, 见 bun#32489)。表现为:
-#   proot info: vpid 1: terminated with signal 11
-# 解法: 用 proot -k 5.10.0 把进程看到的内核版本降到 5.10, Bun 就会退回
-# epoll_pwait。副作用只是 proot 内 uname 显示 5.10。
-kernel_needs_proot() {
-    local maj min
-    maj="$(uname -r | cut -d. -f1 | tr -dc '0-9')"
-    min="$(uname -r | cut -d. -f2 | tr -dc '0-9')"
-    [ -z "$maj" ] && return 1
-    [ "$maj" -gt 5 ] && return 0
-    if [ "$maj" -eq 5 ] && [ -n "$min" ] && [ "$min" -ge 11 ]; then return 0; fi
-    return 1
-}
-
-# Bun 判断内核版本的两个来源都要伪造:
-#   proot -k 5.10.0          只改 uname 系统调用
-#   -b 假 osrelease 文件      改 /proc/sys/kernel/osrelease (proot -k 不管这个!)
-# 只做前者没用 —— Bun 读的是 /proc 那份, 于是仍然走 epoll_pwait2 崩溃。
-fake_osrelease() {
-    local f="$OPENCODE_DIR/.fake-osrelease"
-    mkdir -p "$OPENCODE_DIR" 2>/dev/null || return 0
-    printf '5.10.0\n' >"$f" 2>/dev/null || return 0
-    printf '%s' "$f"
-}
-
-# 不用 patchelf 的备选方案: 二进制保持原样, 由 proot 把 musl 运行库绑定
-# 到二进制原本要找的标准路径上。只在原生直跑验证失败时兜底
-# (那时的问题多半是 patchelf 把这个大二进制改坏了, 见 patch_and_verify)。
-proot_bind_run() {
-    local bin="$1"; shift
-    local opts=() fake=""
-    if kernel_needs_proot; then
-        opts+=(-k 5.10.0)
-        fake="$(fake_osrelease)"
-        if [ -n "$fake" ] && [ -f "$fake" ]; then
-            opts+=(-b "$fake:/proc/sys/kernel/osrelease")
-        fi
-    fi
-    opts+=(-b "${INTERP}:/lib/ld-musl-aarch64.so.1")
-    if [ -f "${RPATH}/libstdc++.so.6" ]; then
-        opts+=(-b "${RPATH}/libstdc++.so.6:/usr/lib/libstdc++.so.6")
-    fi
-    if [ -f "${RPATH}/libgcc_s.so.1" ]; then
-        opts+=(-b "${RPATH}/libgcc_s.so.1:/usr/lib/libgcc_s.so.1")
-    fi
-    if [ -f "${PREFIX}/etc/resolv.conf" ]; then
-        opts+=(-b "${PREFIX}/etc/resolv.conf:/etc/resolv.conf")
-    fi
-    proot "${opts[@]}" env -u LD_PRELOAD "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" "$bin" "$@"
-}
 
 # ---------- 私有 musl loader + DNS shim ----------
 # musl 的解析器把 "/etc/resolv.conf" 编译死在 loader 里, 而 Android 的 /etc
@@ -644,31 +586,41 @@ upgrade_packages() {
 
 # ---------- 依赖 ----------
 # 原生方案只需要 patchelf (改 interpreter) + nodejs (dns-bootstrap 探测 DNS)。
-# 不需要 root, 也不需要 proot —— proot 只在极端情况下自动兜底。
+# 不需要 root, 也不需要 proot。
 install_dependencies() {
     local need=()
     command -v patchelf >/dev/null || need+=(patchelf)
-    command -v node >/dev/null || need+=(nodejs-lts)
-    command -v npm >/dev/null || need+=(nodejs-lts)
+    if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
+        case " ${need[*]-} " in
+            *" nodejs-lts "*) ;;
+            *) need+=(nodejs-lts) ;;
+        esac
+    fi
     command -v curl >/dev/null || need+=(curl)
     if [ ${#need[@]} -gt 0 ]; then
         info "安装依赖: ${need[*]}"
         pkg_install "${need[@]}" || fail "依赖安装失败, 请先手动执行 pkg update && pkg upgrade"
-    else
-        ok "依赖已就绪 (patchelf $(patchelf --version 2>/dev/null | grep -oE '[0-9.]+'), node $(node --version))"
     fi
+    ensure_toolchain_works
+    ok "依赖已就绪 (patchelf $(patchelf --version 2>/dev/null | grep -oE '[0-9.]+'), node $(node --version))"
 }
 
-# 仅在没有存储权限、需要 DNS 降级时安装 (默认安装不引入 proot)。
-ensure_proot() {
-    command -v proot >/dev/null 2>&1 && return 0
-    info "无存储权限 → 安装 proot 作为 DNS 降级路径…"
-    if pkg_install proot >/dev/null 2>&1; then
-        ok "proot 已安装"
-        return 0
-    fi
-    warn "proot 安装失败, 无法启用 DNS 降级 (可稍后手动 pkg install proot)"
-    return 1
+# 依赖装好后必须真的能跑: 系统 libc++ / openssl 过旧时, 新装的 patchelf 或 node
+# 启动会报 "CANNOT LINK EXECUTABLE ... cannot locate symbol ..." —— 后面每一步都会
+# 失败, 但报错完全不提根因 (表现为"补丁后的二进制无法原生运行")。
+# 交互模式前面已 pkg upgrade; --yes 模式不做, 所以这里补一次, 修不好就明确报错。
+ensure_toolchain_works() {
+    local bad=()
+    patchelf --version >/dev/null 2>&1 || bad+=(patchelf)
+    node --version >/dev/null 2>&1 || bad+=(node)
+    [ ${#bad[@]} -eq 0 ] && return 0
+    warn "${bad[*]} 无法运行 (多半是系统运行库过旧), 尝试 pkg upgrade …"
+    pkg upgrade -y "${DPKG_KEEP[@]}" >/dev/null 2>&1 || true
+    bad=()
+    patchelf --version >/dev/null 2>&1 || bad+=(patchelf)
+    node --version >/dev/null 2>&1 || bad+=(node)
+    [ ${#bad[@]} -eq 0 ] && return 0
+    fail "${bad[*]} 仍无法运行: 请先执行 pkg update && pkg upgrade, 然后重跑安装"
 }
 
 # ---------- musl 运行库 (Alpine) ----------
@@ -823,7 +775,7 @@ DNS53_RAW_BASES=(
     "https://cdn.jsdelivr.net/gh/xkxxs/opencode-termux@main/dns53"
     "https://raw.githubusercontent.com/xkxxs/opencode-termux/main/dns53"
 )
-DNS53_FILES=(install.sh VERSION root.sh dns53.js dns-bootstrap.js dnsq.js check_dns.sh dns53-aaaa)
+DNS53_FILES=(install.sh VERSION dns-bootstrap.js dnsq.js check_dns.sh)
 
 # ---------- 多镜像交叉比对 ----------
 # 安装脚本和 dns53 组件都经第三方镜像分发 (gh-proxy / jsDelivr), 任何一个镜像都能改内容。
@@ -917,24 +869,14 @@ install_dns53() {
     if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
 }
 
-# 换入新版本之前, 把当前的二进制 / 版本号 / 运行模式存成 last-good (供回滚)。
-# $1 = 当前的 DNS 模式 (sdcard|proot): 未打补丁的 .orig 只在 proot DNS 模式下运行,
-# 那时回滚才需要把上一版的 .orig 一起还原 (否则降级路径仍跑被回滚掉的新版)。
-# sdcard 模式下这份副本只写不读, 不留 —— 二进制 265MB, 以前留下的也顺手清掉。
+# 换入新版本之前, 把当前的二进制 / 版本号存成 last-good (供回滚)。
+# 只需要当前运行的二进制: 运行方式已统一为 native, 没有别的副本要同步。
 backup_last_good() {
     [ -f "$REAL_BIN" ] || return 0
     cp -f "$REAL_BIN" "$REAL_BIN.last-good" 2>/dev/null || true
     chmod +x "$REAL_BIN.last-good" 2>/dev/null || true
-    if [ "$1" = "proot" ] && [ -f "$REAL_BIN.orig" ]; then
-        cp -f "$REAL_BIN.orig" "$REAL_BIN.orig.last-good" 2>/dev/null || true
-    else
-        rm -f "$REAL_BIN.orig.last-good"
-    fi
     if [ -f "$VERSION_FILE" ]; then
         cp -f "$VERSION_FILE" "$VERSION_FILE.last-good" 2>/dev/null || true
-    fi
-    if [ -f "$MODE_FILE" ]; then
-        cp -f "$MODE_FILE" "$MODE_FILE.last-good" 2>/dev/null || true
     fi
 }
 
@@ -946,32 +888,30 @@ install_opencode() {
     [ -n "$version" ] || fail "无法获取最新版本 (网络问题?)"
     info "最新版本: $version"
 
-    # sdcard 模式用不到 .orig.last-good (见 backup_last_good); 即使已是最新版、跳过下载,
-    # 也把旧版安装器留下的那份清掉
-    [ "$DNS_MODE_DEFAULT" = "proot" ] || rm -f "$REAL_BIN.orig.last-good"
+    # 旧版安装器可能留下 proot 降级用的状态文件与副本; 本版本只保留 native 所需文件
+    rm -f "$REAL_BIN.orig.last-good" "$OPENCODE_DIR/.mode" "$OPENCODE_DIR/.mode.last-good" \
+          "$OPENCODE_DIR/.dns-mode" "$OPENCODE_DIR/.dns-fallback" 2>/dev/null || true
 
     # 私有 loader + DNS shim 每次安装都确认一遍 (自愈: 文件被删/系统升级后可恢复)。
-    # 无存储权限走 proot 降级时不需要私有 loader (proot 直接绑定 resolv.conf)。
-    if [ "$DNS_MODE_DEFAULT" = "sdcard" ]; then
-        ensure_musl_loader || warn "私有 loader 未就绪, 退回系统 loader (DNS 可能不可用)"
-    fi
+    ensure_musl_loader || warn "私有 loader 未就绪, DNS 可能不可用"
 
-    local installed="" cur_mode=""
+    local installed=""
     [ -f "$VERSION_FILE" ] && installed=$(cat "$VERSION_FILE" 2>/dev/null || true)
-    [ -f "$MODE_FILE" ] && cur_mode=$(cat "$MODE_FILE" 2>/dev/null || true)
-    if [ -x "$REAL_BIN" ] && [ "$installed" = "$version" ] && [ "$cur_mode" = "native" ]; then
-        # 已是 native: 顺手确认 interpreter 仍指向私有 loader (老版本装的可能指向系统 loader)
-        if [ -f "$REAL_BIN.orig" ] && \
-           ! patchelf --print-interpreter "$REAL_BIN" 2>/dev/null | grep -qx "$MUSL_LOADER"; then
-            info "二进制 interpreter 不是私有 loader, 重新打补丁…"
-            if patch_and_verify "$REAL_BIN" "$REAL_BIN.orig"; then
-                ok "已重新打补丁 (native)"
-            else
-                warn "重新打补丁失败, 保留现状"
-            fi
+    if [ -x "$REAL_BIN" ] && [ "$installed" = "$version" ]; then
+        # 版本没变也要确认真的是 native: 旧版 proot-bind 安装、或系统重装 musl
+        # 换掉了 loader, 都会让 interpreter 指错。能就地重打就重打, 否则重新下载。
+        if patchelf --print-interpreter "$REAL_BIN" 2>/dev/null | grep -qx "$MUSL_LOADER"; then
+            ok "已是最新版本 $version, 跳过下载"
+            return
         fi
-        ok "已是最新版本 $version, 跳过下载"
-        return
+        if [ -f "$REAL_BIN.orig" ]; then
+            info "现有安装不是 native 运行方式, 重新打补丁…"
+            if patch_and_verify "$REAL_BIN" "$REAL_BIN.orig"; then
+                ok "已重新打补丁 (native), 跳过下载"
+                return
+            fi
+            warn "重新打补丁失败, 改为重新下载…"
+        fi
     fi
 
     local work
@@ -1005,45 +945,21 @@ install_opencode() {
     cp "$new_bin" "$work/opencode.orig"
 
     # 打补丁必须验证: patchelf 的退出码为 0 也可能产出坏二进制 (历史上 0.19.2
-    # 加 rpath 就会 SIGSEGV), 所以补丁后直接跑 --version。正常路径是原生直跑。
-    local mode=native verify_log="$work/verify.log"
-    if patch_and_verify "$new_bin" "$work/opencode.orig"; then
-        ok "补丁验证通过: 原生直跑, 无需 proot"
-    else
-        warn "原生直跑失败, 退回 proot 绑定运行库模式"
-        info "二进制保持官方原样 (只把 interpreter 指回系统 loader), 由 proot 绑定运行库"
-        if ! command -v proot >/dev/null 2>&1; then
-            info "安装 proot…"
-            pkg_install proot || true
-        fi
-        command -v proot >/dev/null 2>&1 \
-            || fail "该兜底模式需要 proot, 但安装失败。请手动: pkg install proot"
-        cp -f "$work/opencode.orig" "$work/opencode.proot"
-        patchelf --set-interpreter "$INTERP" "$work/opencode.proot" 2>/dev/null || true
-        chmod +x "$work/opencode.proot"
-        new_bin="$work/opencode.proot"
-        mode=proot-bind
-        local verify_ok=0
-        proot_bind_run "$new_bin" --version >"$verify_log" 2>&1 && verify_ok=1
-        if [ "$verify_ok" -ne 1 ]; then
-            warn "proot 绑定模式下也无法运行, 最后一次输出:"
-            sed 's/^/    /' "$verify_log" 2>/dev/null | head -20
-            fail "新二进制验证失败, 已放弃替换"
-        fi
-        ok "proot 绑定模式验证通过"
-    fi
+    # 加 rpath 就会 SIGSEGV), 所以补丁后直接跑 --version。
+    patch_and_verify "$new_bin" "$work/opencode.orig" \
+        || fail "补丁后的二进制无法原生运行 (patchelf 产物异常或 musl 运行库缺失), 已放弃安装"
+    ok "补丁验证通过: 原生直跑"
 
     mkdir -p "$OPENCODE_DIR"
     # 重装/升级时把当前版本存成 last-good, 供 opencode --rollback 使用
-    backup_last_good "$DNS_MODE_DEFAULT"
+    backup_last_good
     mv -f "$new_bin" "$REAL_BIN"
     chmod +x "$REAL_BIN"
     # 保留未打补丁的原件: 自愈 / 后续 update 需要
     cp -f "$work/opencode.orig" "$REAL_BIN.orig"
     chmod +x "$REAL_BIN.orig" 2>/dev/null || true
     echo "$version" > "$VERSION_FILE"
-    echo "$mode" > "$MODE_FILE"
-    ok "OpenCode $version 已安装 (运行模式: $mode)"
+    ok "OpenCode $version 已安装 (原生直跑)"
 }
 
 # ---------- PATH ----------
@@ -1109,13 +1025,6 @@ write_wrapper() {
     mkdir -p "$HOME_DIR/.local/bin" "$OPENCODE_DIR"
     # 记录安装脚本版本, wrapper 用它和远程 VERSION 比对
     printf '%s\n' "$SCRIPT_VERSION" > "$OPENCODE_DIR/.installer-version"
-    # 本次安装的 DNS 模式 (运行时仍会自动探测, 权限恢复后切回 sdcard)
-    printf '%s\n' "${DNS_MODE_DEFAULT:-sdcard}" > "$OPENCODE_DIR/.dns-mode"
-    if [ "${DNS_MODE_DEFAULT:-sdcard}" = "proot" ]; then
-        : > "$OPENCODE_DIR/.dns-fallback" 2>/dev/null || true
-    else
-        rm -f "$OPENCODE_DIR/.dns-fallback" 2>/dev/null || true
-    fi
     cat > "$WRAPPER_PATH" << 'WRAPPER_EOF'
 #!/data/data/com.termux/files/usr/bin/bash
 # ============================================================
@@ -1148,9 +1057,6 @@ write_wrapper() {
 #   OPENCODE_AUTO_UPDATE_INSTALLER=1
 #                               发现安装脚本更新时自动执行 (默认只提示;
 #                               自动执行意味着无需确认就跑远程脚本, 风险自担)
-#   OPENCODE_DNS_MODE=auto      自动 (默认) / sdcard / proot
-#                               没有存储权限时 auto 会切到 proot 模式,
-#                               权限恢复后自动切回 sdcard
 #   OPENCODE_DOWNLOAD_SOURCE=auto
 #                               下载源: auto / npm / opencode / ghproxy / github
 #                               auto = npm → opencode.ai → gh-proxy → GitHub
@@ -1165,15 +1071,6 @@ HOME_DIR="$HOME"
 BIN_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$BIN_DIR/opencode"
 VERSION_FILE="$BIN_DIR/.version"
-MODE_FILE="$BIN_DIR/.mode"      # native (patchelf) / proot-bind
-# DNS 模式: sdcard = 私有 loader 读 /sdcard/.oc-resolv (默认, 需要存储权限)
-#           proot  = 无存储权限时, 用未打补丁的 .orig + proot 绑定
-#                    $PREFIX/etc/resolv.conf
-# 文件只记录"上次实际生效的模式", 每次启动仍会探测, 权限恢复后自动切回。
-DNS_MODE_FILE="$BIN_DIR/.dns-mode"
-# 仅记录"自动降级到 proot"这个事实, 用来在权限恢复时提示一次。
-DNS_FALLBACK_MARK="$BIN_DIR/.dns-fallback"
-DNS_MODE="sdcard"
 # 启动检查的节流时间戳。持久化在磁盘上, 不是进程内计时器:
 # 杀掉 Termux / 重开 App 都不会重置它, 只有到点才会再查一次。
 UPDATE_CHECK_STAMP="$BIN_DIR/.last-update-check"
@@ -1214,31 +1111,6 @@ INSTALLER_URLS=(
 # dns53 独立组件 (与 agent 目录解耦)
 DNS53_DIR="${XDG_DATA_HOME:-$HOME_DIR/.local/share}/dns53"
 DNS_BOOT="$DNS53_DIR/dns-bootstrap.js"
-
-# root 判定: 有 root 不等于装了 Termux 的 sudo 包 (Magisk/KernelSU 只提供 su)。
-# dns53 安装器探测后会把模式 (direct|sudo|su|none) 缓存到 $DNS53_DIR/.root_mode,
-# 这里优先读缓存, 避免每次启动都探测 su 而触发授权弹窗; 缓存缺失时才退回 sudo -n。
-root_available() {
-    local mode
-    mode="$(cat "$DNS53_DIR/.root_mode" 2>/dev/null || true)"
-    if [ -n "$mode" ]; then
-        [ "$mode" != "none" ]
-        return
-    fi
-    [ "$(id -u 2>/dev/null)" = "0" ] && return 0
-    command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null && return 0
-    return 1
-}
-
-# dns53 是否真在跑: 看它 90s 内有没有写心跳文件 (普通用户可读, 不需要 su)
-# 只看 root_available 会误判: 有 root 但 dns53 没起来时, 跳过了无 root 兜底 → DNS 全挂
-dns53_alive() {
-    local f="$DNS53_DIR/.alive" now mt
-    [ -f "$f" ] || return 1
-    now=$(date +%s)
-    mt=$(stat -c %Y "$f" 2>/dev/null || echo 0)
-    [ $((now - mt)) -lt 90 ]
-}
 
 export SSL_CERT_FILE="${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}"
 # V2 自带自动更新: 它会下载官方原始二进制直接替换, 而那份没有经过
@@ -1545,12 +1417,10 @@ download_opencode_pkg() {
     return 1
 }
 
-# 无 root 时的 resolv.conf 会随网络切换 (Wi-Fi/移动数据/DNS 变化) 失效。
-# 有 root 走 dns53 常驻, 不需要这段; 无 root 每 5 分钟重测并重写一次。
-refresh_dns_nonroot() {
+# resolv.conf 会随网络切换 (Wi-Fi/移动数据/DNS 变化) 失效, 每 5 分钟重测重写一次。
+refresh_dns() {
     [ -f "$DNS_BOOT" ] || return 0
     command -v node >/dev/null 2>&1 || return 0
-    if root_available && dns53_alive; then return 0; fi
     local conf="$PREFIX/etc/resolv.conf" now mt
     now=$(date +%s)
     if [ -f "$conf" ]; then
@@ -1564,7 +1434,7 @@ refresh_dns_nonroot() {
     fi
 }
 
-# ---- DNS 兜底 (无 root / 无 proot) --------------------------------------
+# ---- DNS 兜底 (无 root) --------------------------------------------------
 # musl 的解析器把 "/etc/resolv.conf" 编译死在 loader 里; Android 的 /etc 是
 # /system/etc 的只读挂载, 没有 resolv.conf。文件打不开时 musl 回退到
 # 127.0.0.1:53, 那里没人监听 → 每次解析都要等超时 (表现为
@@ -1596,186 +1466,23 @@ sync_resolv_shim() {
     cp -f "$RESOLV_SRC" "$RESOLV_SHIM" 2>/dev/null || true
 }
 
-# 存储权限: DNS shim 放在 /sdcard/.oc-resolv (见 ensure_musl_loader), 需要
-# 共享存储权限。
-# 注意 termux-setup-storage 是两阶段的:
-#   第 1 次 → 只弹 Android 权限窗 (用户点"允许")
-#   第 2 次 → 权限到位后才会在 Termux 里问 "Do you want to continue? (y/n)"
-#            (重建 ~/storage 软链)
-# 两次都用 printf 'y' 喂 stdin, 所以不会像直接调用那样卡在交互提问上。
-ensure_storage_access() {
-    local probe="/sdcard/.oc-write-test.$$" mark="$BIN_DIR/.storage-denied" i age ok=0
-    ( : >"$probe" ) 2>/dev/null && { rm -f "$probe" "$mark" 2>/dev/null; return 0; }
-    # 5 分钟内已经请求过且失败 → 不再重复弹窗/等待, 免得每次启动都卡
-    if [ -f "$mark" ]; then
-        age=$(( $(date +%s) - $(stat -c %Y "$mark" 2>/dev/null || echo 0) ))
-        [ "$age" -lt 300 ] && return 1
-    fi
-    command -v termux-setup-storage >/dev/null 2>&1 || return 1
-    echo "→ 需要存储权限 (DNS 配置放在 $RESOLV_SHIM), 正在请求…" >&2
-    printf 'y\n' | termux-setup-storage >/dev/null 2>&1 || true   # 第 1 次: 弹权限窗
-    for i in $(seq 1 20); do                                       # 等用户点"允许"
-        ( : >"$probe" ) 2>/dev/null && { ok=1; break; }
-        sleep 1
-    done
-    rm -f "$probe" 2>/dev/null
-    if [ "$ok" = 1 ]; then
-        rm -f "$mark" 2>/dev/null
-        # 第 2 次: 权限到位后它才会问 y/n, 顺便把 ~/storage 软链建好
-        printf 'y\n' | termux-setup-storage >/dev/null 2>&1 || true
-        return 0
-    fi
-    mkdir -p "$BIN_DIR" 2>/dev/null && : >"$mark" 2>/dev/null
-    echo "!! 存储权限未授予 → musl 读不到 DNS 配置, 联网会超时。" >&2
-    # shellcheck disable=SC1111  # 中文引号是给用户看的
-    echo "   请在手机上点“允许”(App 需在前台), 或手动执行: termux-setup-storage" >&2
+# 存储权限是硬性前提: DNS 配置只能放在 /sdcard/.oc-resolv (见 ensure_musl_loader)。
+# 安装时已请求过权限; 运行时只做写探测, 不再弹窗。安卓不会主动收回权限,
+# 只有用户手动关闭才会丢 —— 那种情况直接报错退出, 不带着坏 DNS 硬跑。
+require_storage_access() {
+    local probe="/sdcard/.oc-write-test.$$"
+    ( : >"$probe" ) 2>/dev/null && { rm -f "$probe" 2>/dev/null; return 0; }
+    echo "!! 未授权存储权限: DNS 配置需要 /sdcard 可写。" >&2
+    echo "   请执行 termux-setup-storage 并允许 Termux 访问存储, 然后重新运行 opencode。" >&2
     return 1
 }
 
-# ---------- DNS 降级 (无存储权限 → proot) ----------
-# 只做一次本地写探测, 不联网、不弹窗。
-storage_writable() {
-    local probe="/sdcard/.oc-write-test.$$"
-    ( : >"$probe" ) 2>/dev/null || return 1
-    rm -f "$probe" 2>/dev/null || true
-    return 0
-}
-
-# proot 降级需要: 未打补丁的 .orig (系统 loader + /etc/resolv.conf 绑定) 和 proot。
-dns_mode_proot_ready() {
-    [ -x "$REAL_BIN.orig" ] && command -v proot >/dev/null 2>&1
-}
-
-resolve_dns_mode() {
-    case "${OPENCODE_DNS_MODE:-auto}" in
-        sdcard|native) printf 'sdcard' ; return 0 ;;
-        proot)         printf 'proot'  ; return 0 ;;
-    esac
-    if storage_writable; then printf 'sdcard'; else printf 'proot'; fi
-}
-
-# 每次启动调用: 探测 → 切换 → 只在模式变化时提示 (避免每次刷屏)。
-apply_dns_mode() {
-    local pref="${OPENCODE_DNS_MODE:-auto}" want stored
-    want="$(resolve_dns_mode)"
-    DNS_MODE="$want"
-    stored="$(cat "$DNS_MODE_FILE" 2>/dev/null || true)"
-
-    if [ "$want" = "proot" ]; then
-        if [ "$pref" = "auto" ] && [ ! -f "$DNS_FALLBACK_MARK" ]; then
-            mkdir -p "$BIN_DIR" 2>/dev/null || true
-            : >"$DNS_FALLBACK_MARK" 2>/dev/null || true
-            echo "⚠ 存储权限不可用 → DNS 降级为 proot 模式 (不依赖 /sdcard)" >&2
-            echo "  授予权限后会自动切回: termux-setup-storage" >&2
-        fi
-        if [ ! -x "$REAL_BIN.orig" ]; then
-            echo "!! 缺少 $REAL_BIN.orig, 无法降级: 重跑 install.sh 或 opencode update --force" >&2
-        elif ! command -v proot >/dev/null 2>&1; then
-            echo "!! 缺少 proot, 无法降级: pkg install proot" >&2
-        fi
-    elif [ "$pref" = "auto" ] && [ -f "$DNS_FALLBACK_MARK" ]; then
-        rm -f "$DNS_FALLBACK_MARK" 2>/dev/null || true
-        echo "✓ 存储权限已恢复 → DNS 切回 sdcard 模式" >&2
-    fi
-
-    if [ "$want" != "$stored" ]; then
-        mkdir -p "$BIN_DIR" 2>/dev/null || true
-        printf '%s\n' "$want" >"$DNS_MODE_FILE" 2>/dev/null || true
-    fi
-}
-
-# 运行 opencode 二进制。
-#   native 模式: 直接跑 (interp 已指向 Termux musl loader, 运行库走
-#                LD_LIBRARY_PATH)。不需要 proot —— 进程能看到真实内核
-#                (6.6.x-...-android...), Bun 会自行禁用有问题的
-#                epoll_pwait2 路径。proot 仅作最后兜底。
-#   proot-bind:  二进制未打补丁, 必须经 proot 把 musl 运行库绑到标准路径;
-#                直接跑会因 /lib/ld-musl-aarch64.so.1 不存在而 ENOENT。
+# 运行 opencode 二进制: 原生直跑 (interp 已指向私有 musl loader, 运行库走
+# LD_LIBRARY_PATH)。进程能看到真实内核 (6.6.x-...-android...), Bun 会自行
+# 禁用有问题的 epoll_pwait2 路径, 不需要任何额外运行层。
 run_opencode() {
     local bin="$1"; shift
-    local _env=(env -u LD_PRELOAD "LD_LIBRARY_PATH=$MUSL_LIBS" \
-                    "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}")
-    local mode
-    mode="$(cat "$MODE_FILE" 2>/dev/null || echo native)"
-
-    if [ "$mode" = "native" ]; then
-        "${_env[@]}" "$bin" "$@" && return 0
-        if command -v proot >/dev/null 2>&1; then proot_bind_run "$bin" "$@"; return; fi
-        return 1
-    fi
-
-    if command -v proot >/dev/null 2>&1; then
-        proot_bind_run "$bin" "$@"
-    else
-        "${_env[@]}" "$bin" "$@"
-    fi
-}
-
-# 历史遗留的兜底判断, 仅供 proot 分支使用。
-# 旧说法: Bun 在"报告的内核 >= 5.11"时走 epoll_pwait2, 返回 ENOSYS 时无兜底
-# → 空指针段错误 (bun#32489), 于是用 proot -k 5.10.0 把内核降到 5.10。
-# 现状 (opencode 2.1.2 / Bun 1.4.2): 该崩溃已无法复现 —— 内置 Bun 含
-# PR #32490 修复 (uname 带 -android 时直接不用 epoll_pwait2), 且本机 seccomp
-# 并未拦截 syscall 441 (返回 EINVAL = 调用成功)。因此 native 模式不再走 proot。
-kernel_needs_proot() {
-    local maj min
-    maj="$(uname -r | cut -d. -f1 | tr -dc '0-9')"
-    min="$(uname -r | cut -d. -f2 | tr -dc '0-9')"
-    [ -z "$maj" ] && return 1
-    [ "$maj" -gt 5 ] && return 0
-    if [ "$maj" -eq 5 ] && [ -n "$min" ] && [ "$min" -ge 11 ]; then return 0; fi
-    return 1
-}
-
-# 同上: -k 只改 uname, /proc/sys/kernel/osrelease 得靠绑定假文件一起喂
-fake_osrelease() {
-    local f="$BIN_DIR/.fake-osrelease"
-    mkdir -p "$BIN_DIR" 2>/dev/null || return 0
-    printf '5.10.0\n' >"$f" 2>/dev/null || return 0
-    printf '%s' "$f"
-}
-
-# proot 绑定运行库所需的参数, 结果放进全局数组 PROOT_OPTS (下面两个函数共用):
-#   -b <库>:<标准路径>   把 musl loader / 运行库绑到二进制原本要找的路径上
-#   -b resolv.conf      把 $PREFIX/etc/resolv.conf 绑成 /etc/resolv.conf ——
-#                       proot DNS 模式的解析全靠它 (未打补丁的 .orig 读的是这个路径)
-#   -k 5.10.0 + 假 osrelease   见 kernel_needs_proot
-proot_bind_opts() {
-    PROOT_OPTS=()
-    if kernel_needs_proot; then
-        PROOT_OPTS+=(-k 5.10.0)
-        local fake
-        fake="$(fake_osrelease)"
-        if [ -n "$fake" ] && [ -f "$fake" ]; then
-            PROOT_OPTS+=(-b "$fake:/proc/sys/kernel/osrelease")
-        fi
-    fi
-    PROOT_OPTS+=(-b "${INTERP}:/lib/ld-musl-aarch64.so.1")
-    if [ -f "${RPATH}/libstdc++.so.6" ]; then
-        PROOT_OPTS+=(-b "${RPATH}/libstdc++.so.6:/usr/lib/libstdc++.so.6")
-    fi
-    if [ -f "${RPATH}/libgcc_s.so.1" ]; then
-        PROOT_OPTS+=(-b "${RPATH}/libgcc_s.so.1:/usr/lib/libgcc_s.so.1")
-    fi
-    if [ -f "${PREFIX}/etc/resolv.conf" ]; then
-        PROOT_OPTS+=(-b "${PREFIX}/etc/resolv.conf:/etc/resolv.conf")
-    fi
-}
-
-# $1=二进制, 其余=参数: 经 proot 绑定运行库运行 (等它结束, 返回它的退出码)。
-# 用于: proot-bind 运行模式、打补丁失败时的验证、native 启动失败后的兜底。
-proot_bind_run() {
-    local bin="$1"; shift
-    proot_bind_opts
-    proot "${PROOT_OPTS[@]}" env -u LD_PRELOAD "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" "$bin" "$@"
-}
-
-# 同一套绑定, 但替换当前进程 (启动路径用): proot-bind 运行模式, 或
-# DNS 降级模式下运行未打补丁的 .orig。
-proot_bind_exec() {
-    local bin="$1"; shift
-    proot_bind_opts
-    exec proot "${PROOT_OPTS[@]}" env -u LD_PRELOAD \
+    env -u LD_PRELOAD "LD_LIBRARY_PATH=$MUSL_LIBS" \
         "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" "$bin" "$@"
 }
 
@@ -1925,7 +1632,7 @@ run_installer_from_remote() {
 # 每次都从原始副本重新打, 避免上一次的产物残留。
 # (历史: 曾以为 bionic 的 patchelf 0.19.2 处理不了这个二进制, 加过一条"改装 glibc 版
 #   patchelf (约 214MB)"的分支。后来查明真因是 --set-rpath, 去掉 rpath 后 bionic 版一直正常,
-#   那条分支已于 2026.12 删除; 打补丁失败时直接退到 proot 绑定模式。)
+#   那条分支已于 2026.12 删除; 打补丁失败时直接报错, 不再有降级运行方式。)
 patch_and_verify() {
     local bin="$1" orig="$2"
 
@@ -1938,35 +1645,21 @@ patch_and_verify() {
     [ -f "$interp" ] || interp="$INTERP"
     patchelf --set-interpreter "$interp" "$bin" 2>/dev/null || return 1
 
-    # 验证 = 原生直跑(不经 proot), 这才代表真正可用
+    # 验证 = 原生直跑, 这才代表真正可用
     env -u LD_PRELOAD "LD_LIBRARY_PATH=$MUSL_LIBS" \
         "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" \
         "$bin" --version >/dev/null 2>&1 && return 0
     return 1
 }
 
-# 当前生效的 DNS 模式: 跟随 OPENCODE_DNS_MODE, auto 时按存储权限探测 (与启动时判定一致)。
-# `opencode update` / `--rollback` 这两个子命令不经过启动流程的 apply_dns_mode, 所以现问。
-dns_mode_now() { resolve_dns_mode; }
-
-# 换入新版本之前, 把当前的二进制 / 版本号 / 运行模式存成 last-good (供回滚)。
-# $1 = 当前的 DNS 模式 (sdcard|proot): 未打补丁的 .orig 只在 proot DNS 模式下运行,
-# 那时回滚才需要把上一版的 .orig 一起还原 (否则降级路径仍跑被回滚掉的新版)。
-# sdcard 模式下这份副本只写不读, 不留 —— 二进制 265MB, 以前留下的也顺手清掉。
+# 换入新版本之前, 把当前的二进制 / 版本号存成 last-good (供回滚)。
+# 只需要当前运行的二进制: 运行方式已统一为 native, 没有别的副本要同步。
 backup_last_good() {
     [ -f "$REAL_BIN" ] || return 0
     cp -f "$REAL_BIN" "$REAL_BIN.last-good" 2>/dev/null || true
     chmod +x "$REAL_BIN.last-good" 2>/dev/null || true
-    if [ "$1" = "proot" ] && [ -f "$REAL_BIN.orig" ]; then
-        cp -f "$REAL_BIN.orig" "$REAL_BIN.orig.last-good" 2>/dev/null || true
-    else
-        rm -f "$REAL_BIN.orig.last-good"
-    fi
     if [ -f "$VERSION_FILE" ]; then
         cp -f "$VERSION_FILE" "$VERSION_FILE.last-good" 2>/dev/null || true
-    fi
-    if [ -f "$MODE_FILE" ]; then
-        cp -f "$MODE_FILE" "$MODE_FILE.last-good" 2>/dev/null || true
     fi
 }
 
@@ -1975,24 +1668,8 @@ restore_last_good() {
     [ -f "$REAL_BIN.last-good" ] || return 1
     cp -f "$REAL_BIN.last-good" "$REAL_BIN" || return 1
     chmod +x "$REAL_BIN"
-    # 未打补丁的原件必须跟着回滚: proot DNS 降级跑的是 .orig,
-    # 不同步就会"二进制回到旧版、降级路径还在跑刚被回滚的新版"。
-    # sdcard 模式不留 .orig.last-good (见 backup_last_good), 那里用不到, 不必提示。
-    if [ -f "$REAL_BIN.orig.last-good" ]; then
-        if cp -f "$REAL_BIN.orig.last-good" "$REAL_BIN.orig" 2>/dev/null; then
-            chmod +x "$REAL_BIN.orig" 2>/dev/null || true
-        else
-            echo "!! 还原 $REAL_BIN.orig 失败, proot DNS 模式可能仍在跑新版" >&2
-        fi
-    elif [ "$(dns_mode_now)" = "proot" ] && [ -f "$REAL_BIN.orig" ]; then
-        echo "!! 缺少 $REAL_BIN.orig.last-good, 无法同步未打补丁原件" >&2
-        echo "   proot DNS 模式可能仍在跑新版; 可执行 opencode update --force 重新下载" >&2
-    fi
     if [ -f "$VERSION_FILE.last-good" ]; then
         cp -f "$VERSION_FILE.last-good" "$VERSION_FILE"
-    fi
-    if [ -f "$MODE_FILE.last-good" ]; then
-        cp -f "$MODE_FILE.last-good" "$MODE_FILE"
     fi
     return 0
 }
@@ -2027,42 +1704,24 @@ do_update() {
 
     # 打补丁必须验证: patchelf 退出码 0 不代表产物可运行。
     # 只打 interpreter (加 rpath 会让 patchelf 0.19.2 产出 SIGSEGV 的坏文件),
-    # 运行库由 LD_LIBRARY_PATH 提供。原生直跑不行时退到 proot 绑定运行库模式。
-    local mode=native
+    # 运行库由 LD_LIBRARY_PATH 提供。
     echo "==> 打补丁: interpreter (运行库走 LD_LIBRARY_PATH) …"
-    if patch_and_verify "$NEW_BIN" "$TMP/opencode.orig"; then
-        echo "==> 补丁验证通过 (原生直跑 OK)"
-    else
-        echo "!! 补丁后的二进制无法原生运行" >&2
-        echo "==> 改用 proot 绑定运行库模式…" >&2
-        if ! command -v proot >/dev/null 2>&1; then
-            # dpkg 选项同 install.sh 的 DPKG_KEEP: 遇到被脚本改过的 resolv.conf 时保留现有文件, 不停下来问
-            pkg install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold proot >/dev/null 2>&1 || true
-        fi
-        if command -v proot >/dev/null 2>&1 && proot_bind_run "$TMP/opencode.orig" --version >/dev/null 2>&1; then
-            mode=proot-bind
-            NEW_BIN="$TMP/opencode.orig"
-            chmod +x "$NEW_BIN"
-            echo "==> proot 绑定模式验证通过" >&2
-        else
-            echo "!! 新二进制无法运行, 已回滚(旧版保留)" >&2
-            return 1
-        fi
+    if ! patch_and_verify "$NEW_BIN" "$TMP/opencode.orig"; then
+        echo "!! 补丁后的二进制无法原生运行, 已回滚(旧版保留)" >&2
+        return 1
     fi
+    echo "==> 补丁验证通过 (原生直跑 OK)"
 
     # 换入前保存上一版, 供 smoke gate 失败时回滚。
-    # 注意顺序: 必须先备份旧 .orig, 再写新 .orig —— 否则 smoke 失败回滚后
-    # proot DNS 降级仍会跑那个已被判定为坏的新版 (只回滚一半)。
-    backup_last_good "$(dns_mode_now)"
+    backup_last_good
 
-    # 旧版已备份, 这里才覆盖 .orig (自愈 / 重新打补丁 / proot 降级都用它)
+    # 旧版已备份, 这里才覆盖 .orig (自愈 / 重新打补丁都用它)
     cp -f "$TMP/opencode.orig" "$REAL_BIN.orig" 2>/dev/null || true
     chmod +x "$REAL_BIN.orig" 2>/dev/null || true
 
     mv -f "$NEW_BIN" "$REAL_BIN" || return 1
     chmod +x "$REAL_BIN"
     echo "$VERSION" > "$VERSION_FILE"
-    echo "$mode" > "$MODE_FILE"
 
     # 换入后两道离线 gate: --version 能跑, run --help 退出 0。
     # 失败直接回滚, 避免留下"看起来装好了但跑不起来"的新版本。
@@ -2081,7 +1740,7 @@ do_update() {
         fi
         return 1
     fi
-    echo "✓ 更新完成: $(run_opencode "$REAL_BIN" --version) (模式: $mode)"
+    echo "✓ 更新完成: $(run_opencode "$REAL_BIN" --version)"
 }
 
 # 被 source 时 (测试用) 到此为止, 只加载函数; 正常执行时 return 会失败, 继续往下
@@ -2132,29 +1791,15 @@ case "${1:-}" in
         fi
         ;;
     *)
-        # 无 root: resolv.conf 会随网络切换过期, 定期(5 分钟)重测重写。
-        # 这一步写的是 $PREFIX/etc/resolv.conf (bionic), 不需要存储权限,
-        # proot 降级模式也依赖它。
-        refresh_dns_nonroot
-        apply_dns_mode
-        if [ "$DNS_MODE" = "sdcard" ]; then
-            # musl 实际读的是 /sdcard/.oc-resolv (见 ensure_musl_loader), 先保证它存在且最新
-            ensure_musl_loader 2>/dev/null || true
-            # 只有显式要求 sdcard 时才弹权限窗; auto 模式下拿不到就直接用 proot
-            case "${OPENCODE_DNS_MODE:-auto}" in
-                sdcard|native) ensure_storage_access || true ;;
-            esac
-            if root_available && dns53_alive; then
-                # root + dns53 常驻: 明确指向本地转发器, 避免沿用上次网络残留的上游 DNS
-                printf 'nameserver 127.0.0.1\n' > "$RESOLV_SHIM" 2>/dev/null || true
-            else
-                # dns53 不在 (没起来/已退出): 回退到 dns-bootstrap 实测出的可用上游
-                sync_resolv_shim
-            fi
-        elif [ ! -s "$RESOLV_SRC" ]; then
-            # proot 模式只用 $PREFIX/etc/resolv.conf; 不覆盖它 (避免影响 bionic 子进程)
-            echo "!! $RESOLV_SRC 为空, DNS 可能不可用 (可重跑 opencode 或检查 dns53)" >&2
-        fi
+        # resolv.conf 会随网络切换过期, 定期(5 分钟)重测重写。
+        refresh_dns
+        # 存储权限是硬性前提: /sdcard/.oc-resolv 是 musl 唯一够短的可写路径。
+        # 安装时已请求过; 这里只检查, 不再弹窗。没有权限就直接退出。
+        require_storage_access || exit 1
+        # musl 实际读的是 /sdcard/.oc-resolv (见 ensure_musl_loader), 保证它存在且最新
+        ensure_musl_loader 2>/dev/null \
+            || { echo "!! 私有 musl loader 未就绪, 请重跑安装器" >&2; exit 1; }
+        sync_resolv_shim
         # 自动更新: 启动前检查最新版本, 但按持久化时间戳节流 (默认 24 小时一次),
         # 避免每次启动都等网络。成功记满 24h, 失败只等 1h 再试。
         if [ "${OPENCODE_NO_AUTO_UPDATE:-0}" != "1" ] && update_check_due; then
@@ -2193,51 +1838,20 @@ case "${1:-}" in
                 fi
             fi
         fi
-        # exec 不能调 bash 函数, 先用函数把 RUN_MODE 定好
-        RUN_MODE="$(cat "$MODE_FILE" 2>/dev/null || echo native)"
-        # 无存储权限: 改用未打补丁的 .orig + proot 绑定 resolv.conf。
-        # .orig 或 proot 缺失时不硬切, 保持 native 并给出提示 (见 apply_dns_mode)。
-        if [ "$DNS_MODE" = "proot" ] && dns_mode_proot_ready; then
-            RUN_MODE="proot-dns"
-        fi
         # --standalone: 进程内私有服务, 用完就退, 不连常驻后台服务。
         #   OPENCODE_STANDALONE=1 → 强制 standalone
-        #   OPENCODE_STANDALONE=0 → 强制后台服务
-        #   未设置 → proot 系模式默认 standalone, native 模式用官方默认
-        #
-        # 为什么 proot 系模式要默认 standalone: 该模式下后台服务
-        # (opencode serve --service) 起来后客户端能拿到结果, 但进程**不退出**
-        # —— 表现为 TUI 里输入 /exit 或按 Ctrl+C 后一直停在
-        # "Starting background server…", 只能杀进程。standalone 无此问题。
-        if [ "${OPENCODE_STANDALONE:-unset}" = "unset" ] && [ "$RUN_MODE" != "native" ]; then
-            OPENCODE_STANDALONE=1
-        fi
-        # 所有子命令都接受 --standalone (2.4.3 实测)。旧版的 api 等子命令会报
-        # "Unrecognized flag", 那时靠一张写死的排除表绕开 —— 上游每加一个子命令就得跟着改,
-        # 表外的新子命令又会直接报错, 所以删掉了。
+        #   未设置 (或 0) → 官方默认
+        # 所有子命令都接受 --standalone (2.4.3 实测)。
         if [ "${OPENCODE_STANDALONE:-0}" = "1" ] \
            && ! printf '%s\n' "$@" | grep -qx -- '--standalone'; then
             set -- --standalone "$@"
         fi
-        if [ "$RUN_MODE" = "proot-dns" ]; then
-            # 无存储权限: 未打补丁的 .orig + proot 把 $PREFIX/etc/resolv.conf
-            # 绑到 /etc/resolv.conf, 完全不碰 /sdcard。
-            proot_bind_exec "$REAL_BIN.orig" "$@"
-        elif [ "$RUN_MODE" = "native" ]; then
-            # 原生直跑: interp 已指向 Termux musl loader, 运行库走 LD_LIBRARY_PATH。
-            # 没有 proot 层 → 进程能看到真实内核 (6.6.x-...-android...),
-            # Bun 会自行禁用有问题的 epoll_pwait2 (见 kernel_needs_proot 注释)。
-            exec env -u LD_PRELOAD "LD_LIBRARY_PATH=$MUSL_LIBS" \
-                "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" \
-                "$REAL_BIN" "$@"
-        elif command -v proot >/dev/null 2>&1; then
-            # proot-bind 或其它兜底: 靠 proot 把运行库绑到标准路径
-            proot_bind_exec "$REAL_BIN" "$@"
-        else
-            exec env -u LD_PRELOAD "LD_LIBRARY_PATH=$MUSL_LIBS" \
-                "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" \
-                "$REAL_BIN" "$@"
-        fi
+        # 原生直跑: interp 已指向私有 musl loader, 运行库走 LD_LIBRARY_PATH。
+        # 进程能看到真实内核 (6.6.x-...-android...), Bun 会自行禁用有问题的
+        # epoll_pwait2 路径, 不需要任何额外运行层。
+        exec env -u LD_PRELOAD "LD_LIBRARY_PATH=$MUSL_LIBS" \
+            "SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" \
+            "$REAL_BIN" "$@"
         ;;
 esac
 WRAPPER_EOF
@@ -2276,28 +1890,17 @@ SHARED_EOF
 
 # ---------- 验证 ----------
 verify() {
-    local ver mode
+    local ver
     ver=$(OPENCODE_NO_AUTO_UPDATE=1 PATH="$HOME_DIR/.local/bin:$PATH" "$WRAPPER_PATH" --version 2>/dev/null) \
         || fail "验证失败: opencode 无法运行"
-    mode=$(cat "$MODE_FILE" 2>/dev/null || echo unknown)
-    ok "安装成功: $ver (运行模式: $mode)"
+    ok "安装成功: $ver (原生直跑)"
     if [ "$(readlink -f "$PREFIX/bin/opencode" 2>/dev/null)" = "$(readlink -f "$WRAPPER_PATH" 2>/dev/null)" ]; then
         ok "命令链接: $PREFIX/bin/opencode (当前会话立即可用)"
     fi
-    local dns_mode
-    dns_mode="$(cat "$OPENCODE_DIR/.dns-mode" 2>/dev/null || echo sdcard)"
-    if [ "$dns_mode" = "proot" ]; then
-        if command -v proot >/dev/null 2>&1 && [ -x "$REAL_BIN.orig" ]; then
-            ok "DNS 模式: proot (无存储权限可用; 授权后自动切回 sdcard)"
-        else
-            warn "DNS 模式为 proot, 但缺少 proot 或 $REAL_BIN.orig"
-        fi
-    elif [ "$mode" = "native" ]; then
-        [ -f "$MUSL_LOADER" ] && ok "私有 musl loader: $MUSL_LOADER" \
-            || warn "私有 musl loader 缺失, DNS 可能不可用"
-        [ -s "$RESOLV_SHIM" ] && ok "DNS 配置: $RESOLV_SHIM" \
-            || warn "DNS shim 缺失 ($RESOLV_SHIM), 联网可能超时"
-    fi
+    [ -f "$MUSL_LOADER" ] && ok "私有 musl loader: $MUSL_LOADER" \
+        || warn "私有 musl loader 缺失, DNS 不可用"
+    [ -s "$RESOLV_SHIM" ] && ok "DNS 配置: $RESOLV_SHIM" \
+        || warn "DNS shim 缺失 ($RESOLV_SHIM), 联网会超时"
 }
 
 # ---------- 卸载 ----------
@@ -2353,14 +1956,10 @@ show_guide() {
     echo "  如果仍提示找不到命令: exec \$SHELL -l 或新开一个会话。"
     echo "  注意: 仅把 Termux 切到后台再点开, 不算新会话, 不会重读 .bashrc。"
     echo
-    if [ "$DNS_MODE_DEFAULT" = "proot" ]; then
-        echo "  DNS: 无存储权限, 已启用 proot 降级模式 (不依赖 /sdcard)"
-        echo "       授予存储权限后会自动切回 sdcard 模式: termux-setup-storage"
-        echo
-    else
-        echo "  DNS: sdcard 模式; 若以后收回存储权限, 启动时会自动切到 proot 模式"
-        echo
-    fi
+    echo "  DNS: 已同步到 $RESOLV_SHIM (存储权限是运行前提)"
+    echo "       若以后手动关闭了 Termux 存储权限, opencode 会直接报错退出;"
+    echo "       重新允许后即可恢复: termux-setup-storage"
+    echo
     echo "  建议的 Android 设置 (防止 Termux 被系统杀后台):"
     echo "    1. 开发者选项 → 停止限制子进程: 开启"
     echo "    2. 系统设置 → 应用 → Termux → 电池: 不优化"
@@ -2393,8 +1992,8 @@ ensure_storage_permission() {
         return 1
     fi
     if [ "$interactive" != "1" ]; then
-        warn "非交互模式: 未获得存储权限, 跳过弹窗 (DNS 可能超时)"
-        warn "  请手动允许 Termux 存储权限, 或运行: termux-setup-storage"
+        warn "非交互模式: 未授权存储权限, 跳过弹窗"
+        warn "  存储权限是运行前提, 请先运行 termux-setup-storage 并允许后再重跑"
         return 1
     fi
     # shellcheck disable=SC1111  # 中文引号是给用户看的
@@ -2411,8 +2010,8 @@ ensure_storage_permission() {
         ok "存储权限已授予"
         return 0
     fi
-    warn "未获得存储权限: 继续安装, 但 opencode 联网时 DNS 会超时"
-    warn "  请在手机上允许 Termux 的存储权限, 或手动执行 termux-setup-storage"
+    warn "未授权存储权限: opencode 依赖 /sdcard/.oc-resolv 才能正常解析 DNS"
+    warn "  请在手机上允许 Termux 的存储权限, 或手动执行 termux-setup-storage 后重跑"
     return 1
 }
 
@@ -2437,13 +2036,9 @@ main() {
         fix_mirror
         upgrade_packages
     fi
-    # 拿不到存储权限 → 自动降级到 proot DNS 模式 (安装 proot 作为降级路径)
+    # 存储权限是硬性前提: DNS 配置只能放在 /sdcard/.oc-resolv
     if [ "$STORAGE_OK" != "1" ]; then
-        if ensure_proot; then
-            DNS_MODE_DEFAULT="proot"
-            warn "无存储权限: DNS 将走 proot 模式 (不依赖 /sdcard)"
-            warn "  之后授予存储权限会自动切回 sdcard, 无需重装"
-        fi
+        fail "未授权存储权限: 请先执行 termux-setup-storage 并允许 Termux 访问存储, 然后重跑安装"
     fi
     install_dependencies
     install_musl_libs

@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 // dns-bootstrap — 无 root 环境下的 DNS 自动校验器
-// 背景: musl 程序 (codex/opencode) 解析器读不到 /etc/resolv.conf (Android 没有)。
-//       有 root 时 dns53.js 监听 127.0.0.1:53 转发解析; 无 root 绑不了特权端口,
-//       只能让 musl 直接查 resolv.conf 里的公网 DNS。
-//       本脚本解决后者: 实际探测当前网络 → 逐个实测公网 DNS 应答质量
-//       (SERVFAIL/空应答/CNAME-only 全判废) → 只把"实测通过"的写进 resolv.conf,
-//       再交给 proot 绑定。网络被拦截时给出明确报错, 不再静默卡 5 秒。
+// 背景: musl 程序 (codex/opencode) 解析器读不到 /etc/resolv.conf (Android 没有),
+//       会回退到 127.0.0.1:53, 那里没人监听 → 每次解析都等超时。
+//       本脚本实际探测当前网络 → 逐个实测公网 DNS 应答质量
+//       (SERVFAIL/空应答/CNAME-only 全判废) → 只把"实测通过"的写进 resolv.conf。
+//       网络被拦截时给出明确报错, 不再静默卡 5 秒。
 // 用法:
 //   node dns-bootstrap.js            # 单次校验并重写 resolv.conf (wrapper 启动前用)
 //   node dns-bootstrap.js --daemon   # 常驻: 每 60s 重测重写 (开机/打开终端时拉起)

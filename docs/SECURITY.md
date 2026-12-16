@@ -9,8 +9,8 @@
 - 在 `~/.local/bin/` 生成 `opencode` / `opencode-shared` wrapper
 - 在 `~/.local/share/dns53/` 安装 DNS 组件
 - 在 `$PREFIX/lib/musl` 放 musl 运行库
-- 写 `$PREFIX/etc/resolv.conf`（用于 proot 模式）
-- 写 `/sdcard/.oc-resolv`（用于默认的 sdcard DNS 模式）
+- 写 `$PREFIX/etc/resolv.conf`（dns-bootstrap 探测结果）
+- 写 `/sdcard/.oc-resolv`（musl loader 实际读取的 DNS 配置）
 - 向 `~/.bashrc` / `~/.zshrc` 幂等追加 PATH
 
 安装器不会修改系统分区，不需要 root，也不会静默安装其他软件。
@@ -25,7 +25,6 @@
 | 单个镜像被篡改 | 至少两份副本内容一致才采用；版本号不同则取最高版本；tar.gz 用 opencode.ai API 的 SHA-256 交叉校验 |
 | 拿不到校验值仍继续安装 | npm 包取不到 `dist.integrity`、tar.gz 取不到 SHA-256 时**不下载** |
 | 更新后二进制未打补丁、无法运行 | 换入前跑 `--version` 和 `run --help` 验证，失败自动回滚 |
-| 后台服务退出卡死（proot 模式） | 自动附加 `--standalone` |
 | 息屏后进程被杀 | 文档给出保活设置；不涉及权限提升 |
 
 ### 防不住的
@@ -51,13 +50,12 @@
 
 - wrapper 每次启动都会用 `$PREFIX/etc/resolv.conf` 覆盖该文件，篡改只影响被改写的那一次启动。
 - OpenCode 与模型 API 之间走 HTTPS，即使被引到假服务器，也会因证书不匹配而失败。
-- 有 root 的设备可以走 dns53（`127.0.0.1:53`），完全不经过 `/sdcard`。
-- 介意的话**不要授予存储权限**：wrapper 会自动降级到 proot 模式，不依赖 `/sdcard`（启动稍慢）。
+- 本项目没有其他运行方式：没有存储权限就直接拒绝安装/启动。介意这个共享存储风险的话，
+  不要使用本项目。
 
 ```bash
 termux-setup-storage          # 授予/重新授予存储权限
-OPENCODE_DNS_MODE=proot opencode
-cat ~/.local/opencode/.dns-mode
+bash ~/.local/share/dns53/check_dns.sh
 ```
 
 ## 自动执行远程脚本
@@ -84,7 +82,7 @@ OPENCODE_AUTO_UPDATE_INSTALLER=1 opencode
   ```
 
 - 不需要 root 就不要给 Termux root。
-- 不给存储权限也能用（自动 proot 模式），只是启动慢一点。
+- 存储权限是硬性前提：没有它就无法安装/运行。
 - 定期 `opencode update`，不要用官方自带的自动更新（会覆盖 patchelf）。
 
 ## 供应链校验的边界

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // dnsq.js — 用原始 UDP 查询域名 A 记录
 // 用法: node dnsq.js <host> [dns-server]
-//   默认查 127.0.0.1:53 (dns53 转发器); 无 root 方案下传 resolv.conf 的 nameserver
+//   check_dns.sh 会传入 resolv.conf 里的 nameserver; 不传时默认 127.0.0.1:53
 //
 // 注意: 不能用 require('dns').Resolver({servers}) —— 在 Termux (bionic) 上
 // 它可能忽略自定义 server, 一律交给 netd, 导致 "没有监听也能解析成功" 的假象。

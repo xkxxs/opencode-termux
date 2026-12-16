@@ -54,7 +54,7 @@ if [ -f "$REAL_CERT" ]; then export SSL_CERT_FILE="$REAL_CERT"; else unset SSL_C
 # wrapper 是安装器里内嵌的一段独立脚本, 有一批函数两边各有一份。两份一旦悄悄走样,
 # 就会出现"安装时一个行为、更新时另一个行为"。这里逐个比对函数体。
 fn_body() { awk -v f="$2" '$0 ~ "^"f"\\(\\) \\{$" {on=1} on {print} on && /^\}$/ {exit}' "$1"; }
-for f in backup_last_good sha512_b64 verify_integrity sha256_of verify_sha256 \
+for f in keep_last_good backup_last_good sha512_b64 verify_integrity sha256_of verify_sha256 \
          api_artifacts_json api_artifacts_query github_latest_version github_asset_sha256 \
          curl_fetch download_one download_opencode_pkg \
          npm_dist_meta pick_consistent_copy fallback_tarball_urls oc_latest_version; do
@@ -294,6 +294,17 @@ printf 'BIN-new' >"$B/opencode"
 t "restore_last_good 回滚成功" restore_last_good
 [ "$(cat "$B/opencode")" = BIN-old ] && [ "$(cat "$B/.version")" = 1.0 ] \
     && ok "回滚后二进制与版本号都回到上一版" || bad "回滚内容: $(cat "$B/opencode") / $(cat "$B/.version")"
+
+# OPENCODE_KEEP_LAST_GOOD=0: 不写备份, 并清掉已有副本 (省 265MB / 写入开销)
+printf 'BIN-x' >"$B/opencode"; printf 'BIN-old' >"$B/opencode.last-good"
+printf '1.0\n' >"$B/.version.last-good"; printf '2.0\n' >"$B/.version"
+OPENCODE_KEEP_LAST_GOOD=0 backup_last_good
+[ ! -e "$B/opencode.last-good" ] && [ ! -e "$B/.version.last-good" ] \
+    && ok "OPENCODE_KEEP_LAST_GOOD=0: 不写备份并清掉旧副本" || bad "关闭备份后仍存在 last-good"
+OPENCODE_KEEP_LAST_GOOD=0 restore_last_good \
+    && bad "关闭备份后 restore_last_good 不该成功" || ok "关闭备份后无 last-good 可回滚"
+( OPENCODE_KEEP_LAST_GOOD=false; ! keep_last_good ) \
+    && ok "keep_last_good: false/no/off 写法也算关闭" || bad "keep_last_good 解析 false 失败"
 
 # ---------- pkg / dpkg: resolv.conf 归属冲突 ----------
 # 本项目会写 $PREFIX/etc/resolv.conf, 升级到带 resolv-conf 包的版本时 dpkg 会停下来问;

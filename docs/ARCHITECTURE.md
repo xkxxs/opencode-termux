@@ -126,6 +126,10 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 任一失败就回滚，不会留下“装好了但跑不起来”的版本。手动回滚：`opencode --rollback`。
 同一时间只保留 **一份** 上一版（N-1），每次更新覆盖，不会越攒越多。
 
+不想保留回滚副本时设 `OPENCODE_KEEP_LAST_GOOD=0`（追加到 `~/.bashrc` 持久生效）：
+`backup_last_good` 直接跳过并清掉已有的 `.last-good`，省下约 265MB 和每次更新复制
+265MB 的写入；smoke 检查照跑，但失败时没有自动回退，`opencode --rollback` 会明确提示已关闭。
+
 > ⚠️ 用 `opencode update`（或 `upgrade`），**不要**让官方自己更新：
 > 官方更新只替换文件、不重跑 patchelf，更新完 interpreter 变回 `/lib/ld-musl-aarch64.so.1` 就跑不起来了。
 > 本 wrapper 已 `export OPENCODE_DISABLE_AUTOUPDATE=1` 关掉官方的自动更新，

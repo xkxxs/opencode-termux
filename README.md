@@ -139,7 +139,7 @@ bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/o
 | `opencode` | 启动；默认 24 小时检查一次新版本，非最新则自动更新后启动 |
 | `opencode update` | 立即检查并更新到最新版 |
 | `opencode update --force` | 已最新也强制重装 |
-| `opencode --rollback` | 回滚到上一版（last-good） |
+| `opencode --rollback` | 回滚到上一版（last-good；`OPENCODE_KEEP_LAST_GOOD=0` 时不可用） |
 | `opencode self-update` | 更新安装脚本自身 |
 | `opencode -c` | 继续上一次会话 |
 | `opencode -s <session-id>` | 继续指定会话 |
@@ -167,6 +167,7 @@ bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/o
 |---|---|---|
 | `OPENCODE_DOWNLOAD_SOURCE` | `auto` | `auto` / `npm` / `opencode` / `ghproxy` / `github`；`auto` 依次尝试 npm → opencode.ai → gh-proxy → GitHub |
 | `OPENCODE_DOWNLOAD_MAX_TIME` | `0` | 下载总时长上限（秒）；`0` = 不限，只按 1KB/s × 120s 判断卡死 |
+| `OPENCODE_KEEP_LAST_GOOD` | `1` | 设为 `0` 时不再保留上一版（省 265MB 和写入开销），代价是 `--rollback` 不可用 |
 
 ```bash
 OPENCODE_DOWNLOAD_SOURCE=opencode opencode update --force
@@ -199,6 +200,16 @@ bash ~/.local/share/dns53/install.sh --status     # 查看 dns53 状态
 | `opencode.orig` | 未打补丁的原件：重新打补丁的源文件 |
 
 总计约 3×265MB ≈ 800MB。
+
+如果不需要回滚，可以关掉上一版备份，省下约 265MB，也省掉每次更新复制 265MB 的写入：
+
+```bash
+export OPENCODE_KEEP_LAST_GOOD=0      # 追加到 ~/.bashrc 持久生效
+rm -f ~/.local/opencode/opencode.last-good ~/.local/opencode/.version.last-good
+opencode update                        # 之后更新不再生成 last-good
+```
+
+关闭后 `opencode --rollback` 不可用；更新过程中的 smoke 检查仍会执行，只是失败时没有自动回退。
 
 ## 配置模型（DeepSeek 等）
 

@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.16.3"
+SCRIPT_VERSION="2026.12.16.4"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
@@ -914,9 +914,23 @@ install_dns53() {
     if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
 }
 
+# 是否保留上一版用于回滚。默认保留; OPENCODE_KEEP_LAST_GOOD=0 关闭,
+# 省掉一份 265MB 副本和每次更新的写入开销, 代价是更新失败时无法 --rollback。
+keep_last_good() {
+    case "${OPENCODE_KEEP_LAST_GOOD:-1}" in
+        0|false|no|off) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
 # 换入新版本之前, 把当前的二进制 / 版本号存成 last-good (供回滚)。
 # 只需要当前运行的二进制: 运行方式已统一为 native, 没有别的副本要同步。
 backup_last_good() {
+    if ! keep_last_good; then
+        # 关闭时顺手清掉旧版本留下的副本, 让磁盘真正省下来
+        rm -f "$REAL_BIN.last-good" "$VERSION_FILE.last-good" 2>/dev/null || true
+        return 0
+    fi
     [ -f "$REAL_BIN" ] || return 0
     cp -f "$REAL_BIN" "$REAL_BIN.last-good" 2>/dev/null || true
     chmod +x "$REAL_BIN.last-good" 2>/dev/null || true
@@ -1696,9 +1710,23 @@ patch_and_verify() {
     return 1
 }
 
+# 是否保留上一版用于回滚。默认保留; OPENCODE_KEEP_LAST_GOOD=0 关闭,
+# 省掉一份 265MB 副本和每次更新的写入开销, 代价是更新失败时无法 --rollback。
+keep_last_good() {
+    case "${OPENCODE_KEEP_LAST_GOOD:-1}" in
+        0|false|no|off) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
 # 换入新版本之前, 把当前的二进制 / 版本号存成 last-good (供回滚)。
 # 只需要当前运行的二进制: 运行方式已统一为 native, 没有别的副本要同步。
 backup_last_good() {
+    if ! keep_last_good; then
+        # 关闭时顺手清掉旧版本留下的副本, 让磁盘真正省下来
+        rm -f "$REAL_BIN.last-good" "$VERSION_FILE.last-good" 2>/dev/null || true
+        return 0
+    fi
     [ -f "$REAL_BIN" ] || return 0
     cp -f "$REAL_BIN" "$REAL_BIN.last-good" 2>/dev/null || true
     chmod +x "$REAL_BIN.last-good" 2>/dev/null || true
@@ -1827,6 +1855,10 @@ case "${1:-}" in
         echo "✓ 安装脚本已更新 (重新启动 opencode 生效)"
         ;;
     --rollback|rollback)
+        if ! keep_last_good; then
+            echo "!! 已关闭回滚备份 (OPENCODE_KEEP_LAST_GOOD=0), 没有 last-good 可回滚" >&2
+            exit 1
+        fi
         if restore_last_good; then
             echo "✓ 已回滚到 $(cat "$VERSION_FILE" 2>/dev/null || echo 未知版本)"
         else

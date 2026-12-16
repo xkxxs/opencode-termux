@@ -155,7 +155,7 @@ bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/o
 | 下载内容 | 策略 |
 |---|---|
 | 安装脚本、dns53 组件 | gh-proxy → jsDelivr → raw 依次尝试；多份副本交叉比对，版本号相同内容必须一致 |
-| Termux 软件源 | 仅交互模式：探测各镜像的新鲜度与速度，选一个写入 `sources.list`，然后 `pkg upgrade` |
+| Termux 软件源 | 仅交互模式：探测各镜像的新鲜度与速度，并**实测源里的 `.deb` 真能下载**，按顺序尝试直到成功，然后 `pkg upgrade`；清华 Termux 源因 IPv4 全站 403 已移除 |
 | OpenCode 包 | **npm 为主源**，跟随你配置的 registry（例如 npmmirror）；npm 元数据/下载/校验失败时，依次回退 **opencode.ai → gh-proxy → GitHub Releases 直连**，用 opencode.ai API 的 SHA-256 做跨源校验 |
 | musl 运行库 | 多个 Alpine 镜像各取一份，至少两份内容相同才采用；各不相同就放弃 |
 
@@ -256,6 +256,7 @@ registry（例如 npmmirror）；失败时自动回退到 opencode.ai / gh-proxy
 | 装了以后当前会话仍提示 `opencode: command not found` | 当前 shell 还没读到新的 `.bashrc`（仅切后台不算新会话） | 正常安装已建 `$PREFIX/bin/opencode` 软链，应立即可用；否则 `exec $SHELL -l` 或新开会话，也可 `bash install.sh` 重跑补上链接 |
 | 拒绝存储权限后安装失败 / `opencode` 启动失败 | 存储权限是硬性前提，`/sdcard/.oc-resolv` 读不到 | 先执行 `termux-setup-storage` 并允许权限，再重跑安装或启动 |
 | 任何 `pkg install` 都报错，提到 `resolv.conf (Y/I/N/O/D/Z)` 或 `resolv-conf (--configure)` | 本项目会写 `$PREFIX/etc/resolv.conf`，而 Termux 的 `resolv-conf` 包也管这个文件。升级到带这个包的版本时 dpkg 会问“用谁的”；stdin 不是终端时直接报错，把包留在“已解包未配置” | 重跑安装脚本即可修复（开头的 `repair_dpkg` 步骤）；或手动执行 `dpkg --force-confdef --force-confold --configure -a`。手动 `pkg upgrade` 时如果看到这个提问，选 `N`（保留现有文件） |
+| `pkg install` 报 `403 Forbidden` / 依赖安装失败 | 镜像索引正常，但 pool 里的 `.deb` 取不到（例如清华 Termux 源 2026-12 IPv4 全站 403，只有 IPv6 正常；apt 在 Termux 上走 IPv4） | 重跑安装器：新版本会实测 `.deb` 并在失败时换下一个源，且已移除清华 Termux 源；也可手动 `pkg change-repo` 选其他源 |
 | `opencode service set hostname 0.0.0.0` 后启动卡住，报 `Managed service port 49374 on 0.0.0.0 is already in use` | 上游 bug：`0.0.0.0` 模式下 `/api/info` 枚举网卡的 `getifaddrs` 在 Termux 上报错（HTTP 500），客户端误判服务未启动并重复拉起，第二个进程绑定同端口失败 | 不要用 `0.0.0.0`，改设手机局域网 IP：`opencode service stop && opencode service set hostname <IP>`；详见[架构文档](docs/ARCHITECTURE.md#监听-0000-会启动失败) |
 
 ## 文档

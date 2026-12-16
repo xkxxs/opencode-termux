@@ -346,6 +346,19 @@ node --check "$ROOT/dns53/dns-bootstrap.js" 2>/dev/null && node --check "$ROOT/d
 [ ! -e "$ROOT/dns53/dns53.js" ] && [ ! -e "$ROOT/dns53/root.sh" ] && [ ! -e "$ROOT/dns53/dns53-aaaa" ] \
     && ok "root 版 dns53 文件已删除" || bad "root 版 dns53 文件仍在"
 
+# ---------- 镜像候选校验: 索引正常但 .deb 下不了必须判废 ----------
+MR="$SB/mirror"; mkdir -p "$MR/dists/stable/main/binary-aarch64" "$MR/pool/main/p/patchelf"
+printf 'Package: patchelf\nVersion: 0.19.3\nFilename: pool/main/p/patchelf/patchelf_0.19.3_aarch64.deb\n\n' \
+    | gzip >"$MR/dists/stable/main/binary-aarch64/Packages.gz"
+printf 'fake-deb' >"$MR/pool/main/p/patchelf/patchelf_0.19.3_aarch64.deb"
+mirror_debs_ok "http://127.0.0.1:$PORT/mirror" \
+    && ok "mirror_debs_ok: 索引与 .deb 都在 → 通过" || bad "mirror_debs_ok 把正常源判废"
+rm -f "$MR/pool/main/p/patchelf/patchelf_0.19.3_aarch64.deb"
+mirror_debs_ok "http://127.0.0.1:$PORT/mirror" \
+    && bad "mirror_debs_ok: .deb 取不到仍通过" || ok "mirror_debs_ok: .deb 取不到 → 判废"
+grep -q 'tuna.tsinghua.edu.cn/termux' "$ROOT/install.sh" \
+    && bad "清华 Termux 源应已移除 (IPv4 403)" || ok "清华 Termux 源已移除"
+
 # ---------- 被 source 时不安装 ----------
 # 这两个脚本能走到这里, 说明 source 它们没有触发安装/启动 (否则早就在这里失败了)
 ok "install.sh 与 wrapper 被 source 时只加载函数"

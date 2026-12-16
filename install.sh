@@ -37,7 +37,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.16.2"
+SCRIPT_VERSION="2026.12.16.3"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
@@ -458,7 +458,11 @@ check_environment() {
 #        中科大/阿里云  python 3.14.6-1 (其余同上)
 #        腾讯云         python 3.13.13  nodejs 26.3.1    patchelf 0.19.0
 #      只看速度很容易切到一个包版本偏旧的源。
-#   4) 落在宽限窗口内的多个候选 → 选最快的。
+#   4) 真的能装包: 索引正常不代表 pool 里的 .deb 能下。清华 Termux 源
+#      (2026-12) IPv4 全站 403、只有 IPv6 正常; apt 在 Android 上走 IPv4,
+#      于是 apt update 成功、pkg install 却失败。选定后必须实测一个 .deb,
+#      失败就换下一个候选。所有探测都强制 IPv4, 与 apt 实际行为一致。
+#   5) 落在宽限窗口内的多个候选 → 选最快的 (装不了包的会被跳过)。
 MIRROR_FRESH_GRACE="${MIRROR_FRESH_GRACE:-43200}"   # 12 小时
 MIRROR_MAX_AGE="${MIRROR_MAX_AGE:-2592000}"         # 30 天
 
@@ -470,6 +474,26 @@ release_ts() {
     date -d "$d" +%s 2>/dev/null || return 1
 }
 
+# $1=源 base URL → 0 表示这个源真的能装包。
+# 只看索引不够: 有的镜像索引正常、pool 里的 .deb 却 403 (清华 Termux 源 2026-12
+# 就是 IPv4 全站 403, apt 在 Android 上走 IPv4 → pkg install 必然失败)。
+# 这里从该源的 Packages.gz 里取出 patchelf 的 Filename, 真下 83KB 验证一次。
+# 强制 IPv4: apt 在 Termux 上实际用的就是 IPv4, 用 IPv6 探测会得到假阳性。
+mirror_debs_ok() {
+    local base="$1" idx fn
+    idx="$(mktemp "$TMP_BASE/.oc-idx.XXXXXX" 2>/dev/null)" || return 1
+    if ! curl -fsSL --ipv4 --connect-timeout 6 --max-time 30 \
+        "$base/dists/stable/main/binary-aarch64/Packages.gz" -o "$idx" 2>/dev/null; then
+        rm -f "$idx"
+        return 1
+    fi
+    fn="$(zcat "$idx" 2>/dev/null \
+        | awk '$1=="Package:"{cur=$2} cur=="patchelf" && $1=="Filename:"{print $2; exit}')"
+    rm -f "$idx"
+    [ -n "$fn" ] || return 1
+    curl -fsS --ipv4 -o /dev/null --connect-timeout 6 --max-time 30 "$base/$fn" 2>/dev/null
+}
+
 fix_mirror() {
     local sources_file="$PREFIX/etc/apt/sources.list"
     [ -f "$sources_file" ] || { warn "未找到 apt 源文件, 跳过镜像适配"; return; }
@@ -477,7 +501,7 @@ fix_mirror() {
     # 候选: "显示名 base URL" (路径各不相同, 已逐个实测 HTTP 200)
     local candidates=(
         "官方 https://packages.termux.dev/apt/termux-main"
-        "清华 https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main"
+        # 清华 Termux 源已移除: 2026-12 IPv4 全站 403 (仅 IPv6 可用), apt 走 IPv4 会装包失败
         "中科大 https://mirrors.ustc.edu.cn/termux/apt/termux-main"
         "阿里云 https://mirrors.aliyun.com/termux/termux-main"
         "北大 https://mirrors.pku.edu.cn/termux/termux-main"
@@ -497,7 +521,7 @@ fix_mirror() {
     for entry in "${candidates[@]}"; do
         name="${entry%% *}"
         url="${entry##* }"
-        code=$(curl -s -o "$work/rel" -w '%{http_code}' \
+        code=$(curl -s --ipv4 -o "$work/rel" -w '%{http_code}' \
             --connect-timeout 5 --max-time 15 "$url/dists/stable/Release" 2>/dev/null) || code=000
         if [ "$code" != "200" ]; then
             info "跳过 $name (Release HTTP $code)"
@@ -513,9 +537,9 @@ fix_mirror() {
             info "跳过 $name (同步于 $(( age / 86400 )) 天前, 太陈旧)"
             continue
         fi
-        t1=$(curl -s -o /dev/null -w '%{time_total}' \
+        t1=$(curl -s --ipv4 -o /dev/null -w '%{time_total}' \
             --connect-timeout 5 --max-time 15 "$url/dists/stable/Release" 2>/dev/null) || t1=999
-        t2=$(curl -s -o /dev/null -w '%{time_total}' \
+        t2=$(curl -s --ipv4 -o /dev/null -w '%{time_total}' \
             --connect-timeout 5 --max-time 15 "$url/dists/stable/Release" 2>/dev/null) || t2=999
         t=$(printf '%s\n%s\n' "$t1" "$t2" | sort -n | head -1)
         info "候选 $name: ${t}s, 同步于 $(( age / 3600 )) 小时前"
@@ -529,47 +553,68 @@ fix_mirror() {
         return
     fi
 
-    # 只保留"新鲜度落在宽限窗口内"的, 再从中选最快的
-    local best_name="" best_url="" best_t=999999 best_ts=0
+    # 只保留"新鲜度落在宽限窗口内"的, 按速度从快到慢排序, 逐个尝试
     cut=$(( newest - MIRROR_FRESH_GRACE ))
+    local -a ranked=()
     i=0
     while [ "$i" -lt "$n" ]; do
-        if [ "${STAMPS[$i]}" -ge "$cut" ]; then
-            t="${TIMES[$i]}"
-            if [ -z "$best_url" ] || awk "BEGIN{exit !($t < $best_t)}"; then
-                best_name="${NAMES[$i]}"; best_url="${URLS[$i]}"; best_t="$t"; best_ts="${STAMPS[$i]}"
-            fi
-        fi
+        [ "${STAMPS[$i]}" -ge "$cut" ] && ranked+=("${TIMES[$i]} $i")
         i=$(( i + 1 ))
     done
 
-    if [ -z "$best_url" ]; then
+    if [ ${#ranked[@]} -eq 0 ]; then
         warn "候选源的同步时间都超出宽限窗口, 保持当前配置"
         return
     fi
-    ok "选定源: $best_name (${best_t}s, 同步于 $(( (now - best_ts) / 3600 )) 小时前)"
+    # 先按速度排序 (TIMES 是小数, sort -n), 再把候选下标按顺序收进数组
+    local -a sorted=()
+    while read -r _t _i; do sorted+=("$_i"); done \
+        < <(printf '%s\n' "${ranked[@]}" | sort -n)
+    ranked=("${sorted[@]}")
 
-    # 当前已是选定源 → 不动
-    if grep -qF "$best_url" "$sources_file" 2>/dev/null; then
-        ok "当前源已是选定源, 无需切换"
-        return
+    # 当前源如果正好是最快的候选, 也要实测能装包才保留; 否则继续往下换
+    local first="${ranked[0]}"
+    if grep -qF "${URLS[$first]}" "$sources_file" 2>/dev/null; then
+        if mirror_debs_ok "${URLS[$first]}"; then
+            ok "当前源已是选定源 (${NAMES[$first]}), 无需切换"
+            return
+        fi
+        warn "当前源 (${NAMES[$first]}) 的软件包下载失败, 换一个"
     fi
 
     # 备份用固定文件名: 每次切换都覆盖同一份, 不会越攒越多 (以前带时间戳, 装一次多一个)
     local backup="$sources_file.opencode-termux.bak"
     cp "$sources_file" "$backup"
-    warn "切换源: $(grep -oE 'https://[^ ]+' "$sources_file" | head -1) → $best_name"
-    {
-        echo "# 由 install.sh 自动切换 (选定: $best_name ${best_t}s, Release $(( (now - best_ts) / 3600 )) 小时前)"
-        echo "deb $best_url stable main"
-    } > "$sources_file"
+    local old_url
+    old_url="$(grep -oE 'https://[^ ]+' "$sources_file" | head -1)"
 
-    if DEBIAN_FRONTEND=noninteractive apt update -y >/dev/null 2>&1; then
-        ok "apt update 成功 ($best_name), 原配置备份: $(basename "$backup")"
-    else
-        warn "apt update 失败, 已自动回滚到原配置"
+    local chosen=0
+    for i in "${ranked[@]}"; do
+        name="${NAMES[$i]}"; url="${URLS[$i]}"; t="${TIMES[$i]}"; ts="${STAMPS[$i]}"
+        {
+            echo "# 由 install.sh 自动切换 (选定: $name ${t}s, Release $(( (now - ts) / 3600 )) 小时前)"
+            echo "deb $url stable main"
+        } > "$sources_file"
+        if ! DEBIAN_FRONTEND=noninteractive apt update -y >/dev/null 2>&1; then
+            warn "$name: apt update 失败, 尝试下一个候选"
+            continue
+        fi
+        # 索引正常不代表 pool 里的 .deb 能下 (清华 Termux 源 IPv4 全站 403 就是如此)
+        if ! mirror_debs_ok "$url"; then
+            warn "$name: 索引正常但软件包下载失败 (镜像 pool 不可用?), 尝试下一个候选"
+            continue
+        fi
+        ok "选定源: $name (${t}s, 同步于 $(( (now - ts) / 3600 )) 小时前)"
+        [ -n "$old_url" ] && [ "$old_url" != "$url" ] && warn "切换源: $old_url → $name"
+        ok "原配置备份: $(basename "$backup")"
+        chosen=1
+        break
+    done
+
+    if [ "$chosen" != 1 ]; then
         cp "$backup" "$sources_file"
         DEBIAN_FRONTEND=noninteractive apt update -y >/dev/null 2>&1 || true
+        warn "所有候选源都无法正常安装软件包, 已恢复原配置 (可手动: pkg change-repo)"
     fi
 }
 

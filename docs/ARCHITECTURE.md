@@ -296,6 +296,38 @@ socat TCP-LISTEN:49380,fork,reuseaddr TCP:127.0.0.1:49374
 > 这是上游实现的问题，与本安装器的补丁无关。若后续版本修复，以
 > `opencode service status` 的实际输出为准。
 
+### Web 端选择项目报 native file dialogs are unsupported on web
+
+opencode v2.5.1 的旧 Web 端由 SolidJS 写成，选目录时直接弹出应用内的服务器目录浏览器。
+v2.6.0 把 Web 端换成了与桌面端共用的 Rune WebAssembly 界面（Rust 编译），
+它沿用了桌面端的判断：
+
+- `packages/desktop/features/projects/src/remote_picker/mod.rs` 的 `pick_settling()` 先判断
+  目标是“本机”还是“远程服务器”；
+- 目标连接是 `ServerConn::Sidecar` 且地址是 loopback（`localhost` / `127.0.0.1` / `[::1]`）时，
+  `ServerConn::is_local_builtin()` 为真，于是走 `open_folder_dialog()` 调本地文件夹对话框；
+- 浏览器 WASM 环境没有本地路径对话框，Rune 的 web 平台实现直接返回
+  `native file dialogs are unsupported on web`，界面就弹出
+  `无法打开文件夹选择器 × native file dialogs are unsupported on web`。
+
+也就是说，**只要页面 URL 的主机名是 loopback，就会触发**；通过手机局域网 IP 访问，
+或者走 SSH 端口转发但把主机名换成非 loopback 名字（例如电脑 hosts 里写
+`127.0.0.1 opencode.lan`，或直接用现代浏览器会解析到本机的 `opencode.localhost`），
+`pick_settling()` 就会改走应用内的 `DirectoryPickerDialog`（路径输入、建议、目录树，走
+`/api/fs/list`），可以正常浏览和选择手机上的项目目录。
+
+这是 v2.6.0 的上游回归（旧 Web 端和新桌面端逻辑合并时没有为 wasm 屏蔽本机分支），
+不是安装器或 wrapper 的问题；上游修复后本机地址也会走服务器目录选择框。
+在此之前：
+
+1. 推荐用 `opencode service set hostname <手机局域网IP>` 后通过 `http://<IP>:49374` 打开；
+   注意不要设 `0.0.0.0`，原因见上一节。
+2. 如果坚持用 `ssh -L 49374:127.0.0.1:49374` 隧道，配对时把链接中的 `127.0.0.1`
+   换成指向 `127.0.0.1` 的其它主机名再打开（认证 token 按 origin 存在浏览器里，
+   换主机名后需要重新配对一次）。
+3. 也可以先在 Termux 里 `cd` 到目标目录运行一次 `opencode` / `opencode run`，
+   让服务端登记项目，Web 端的最近项目列表里就会出现它。
+
 ## 历史会话
 
 从 V1 升上来后可能以为“历史没了”——**数据没丢，是 V2 的首屏不显示历史列表**

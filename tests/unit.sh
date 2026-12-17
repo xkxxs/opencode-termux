@@ -78,6 +78,11 @@ ts()   { local d="$1"; shift; if ( "$@" ) >/dev/null 2>&1; then ok "$d"; else ba
 trc()  { local d="$1" want="$2" rc=0; shift 2; ( "$@" ) >/dev/null 2>&1; rc=$?
          [ "$rc" = "$want" ] && ok "$d" || bad "$d (exit $rc, want $want)"; }
 
+# ---------- 版本号同步 ----------
+[ "$SCRIPT_VERSION" = "$(tr -d '[:space:]' <"$ROOT/VERSION")" ] \
+    && ok "install.sh 的 SCRIPT_VERSION 与 VERSION 一致" \
+    || bad "install.sh SCRIPT_VERSION ($SCRIPT_VERSION) 与 VERSION ($(tr -d '[:space:]' <"$ROOT/VERSION")) 不一致"
+
 # ---------- opencode-pty socket 目录 ----------
 # Android 的 /tmp 不可写; wrapper 必须把 opencode-pty 的 socket 根指向可写的 Termux tmp
 case "${OPENCODE_PTY_SOCKET_DIR:-}" in

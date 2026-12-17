@@ -289,6 +289,7 @@ registry（例如 npmmirror）；失败时自动回退到 opencode.ai / gh-proxy
 | `pkg install` 报 `403 Forbidden` / 依赖安装失败 | 镜像索引正常，但 pool 里的 `.deb` 取不到（例如清华 Termux 源 2026-12 IPv4 全站 403，只有 IPv6 正常；apt 在 Termux 上走 IPv4） | 重跑安装器：新版本会实测 `.deb` 并在失败时换下一个源，且已移除清华 Termux 源；也可手动 `pkg change-repo` 选其他源 |
 | `opencode service set hostname 0.0.0.0` 后启动卡住，报 `Managed service port 49374 on 0.0.0.0 is already in use` | 上游 bug：`0.0.0.0` 模式下 `/api/info` 枚举网卡的 `getifaddrs` 在 Termux 上报错（HTTP 500），客户端误判服务未启动并重复拉起，第二个进程绑定同端口失败 | 不要用 `0.0.0.0`，改设手机局域网 IP：`opencode service stop && opencode service set hostname <IP>`；详见[架构文档](docs/ARCHITECTURE.md#监听-0000-会启动失败) |
 | 终端/控制台报 `无法创建终端 ENOENT ... open '.../pty/<id>/service.json'` | 内置 `opencode-pty` 把 Unix socket 硬编码在 `/tmp/opencode-pty-<uid>`，Android 的 `/tmp` 不可写 → 守护进程启动即失败，不生成 `service.json` | wrapper 已把 `OPENCODE_PTY_SOCKET_DIR` 指到 Termux 可写的 tmp；更新 wrapper 后需重启 `opencode serve`/`opencode pair` 服务进程，旧进程仍带旧环境 |
+| Web 控制台点「选择其他项目 / 打开文件夹」报 `无法打开文件夹选择器 × native file dialogs are unsupported on web` | opencode v2.6.0 起 Web 端换成 Rune WebAssembly 界面，并复用了桌面端选目录逻辑：页面地址是 `127.0.0.1` / `localhost` 时，它把服务端误当成“本机”，调用浏览器不支持的本地文件夹选择器（v2.5.1 的旧 Web 端没有这个问题） | 换一个非 loopback 的主机名打开页面：推荐按上一条把监听地址设为手机局域网 IP，再用 `http://<手机IP>:49374` 打开；如果必须走 SSH 隧道，可在电脑 hosts 里加 `127.0.0.1 opencode.lan`（或用 `http://opencode.localhost:49374`）并把配对链接里的主机名换掉。这样会弹出应用内的服务器目录选择框，可手动输入路径或浏览目录。详见[架构文档](docs/ARCHITECTURE.md#web-端选择项目报-native-file-dialogs-are-unsupported-on-web) |
 
 ## 文档
 

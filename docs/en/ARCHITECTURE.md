@@ -29,6 +29,8 @@ Language priority: `--lang` > `OPENCODE_LANG` > `~/.config/opencode-termux/confi
 The first interactive install step asks English / 中文; `--lang` and the interactive choice are written to the config file.
 Locale sources live in `locales/en.sh` and `locales/zh-CN.sh`, are embedded into `install.sh` by `tools/build-locales.sh`,
 and written to `~/.local/opencode/locales/` during installation for the wrapper.
+Wrapper sources live in `wrapper/opencode.sh` and `wrapper/opencode-shared.sh`, are embedded into `install.sh` by
+`tools/build-wrapper.sh` (as `WRAPPER_BODY` / `SHARED_BODY`), and written to `~/.local/bin/` during installation.
 
 **The language also selects the download source profile:**
 
@@ -111,7 +113,7 @@ so every category has verification:
 |---|---|
 | OpenCode package (npm tarball) | SHA-512 against registry metadata `dist.integrity`; switch source on mismatch; **refuse to download without an integrity value** |
 | OpenCode package (GitHub / opencode.ai tar.gz) | SHA-256 from the opencode.ai API; if unavailable, fall back to GitHub asset digest or same-version `SHA256SUMS`; skip that source if none is available |
-| musl runtime libraries (Alpine `.apk`) | Fetch one copy from each of several Alpine mirrors; require at least two identical copies; abandon if all differ |
+| musl runtime libraries (Alpine `.apk`) | Fetch one copy from each reachable Alpine mirror (the `official` profile has a single mirror); when two or more copies are fetched, require a majority to be identical and abandon if they all differ; a single copy is used as-is |
 | Installer script and dns53 component (Chinese profile: gh-proxy / jsDelivr / raw; English profile: official GitHub raw) | Chinese profile fetches all three **in parallel** (25s total fetch limit; gh-proxy gets a timestamp to bypass cache), compares copies together: same version must have identical content or execution is refused; different versions (jsDelivr cache lag) take the highest version. English profile uses GitHub raw only, no mirror cross-check |
 
 When only one copy is available (other mirrors unreachable or lagging), it prints "only one usable copy… skipping cross-check" and continues.
@@ -185,9 +187,10 @@ clearly reports that it is disabled.
 | `ld-musl-aarch64.so.1` | Private musl loader | Always |
 | `locales/` | Language catalogs (`en.sh`, `zh-CN.sh`) | Always |
 
-Default is about 530MB; with rollback backup disabled, about 265MB. Unpatched originals are no longer kept:
-patching only changes the interpreter and is idempotent; a broken binary or failed patch is re-downloaded
-(`opencode update --force`).
+Default is about 530MB; with rollback backup disabled, about 265MB. During an update the peak is about 900MB
+(the download and the freshly extracted binary are held next to the current version and the rollback copy).
+Unpatched originals are no longer kept: patching only changes the interpreter and is idempotent; a broken
+binary or failed patch is re-downloaded (`opencode update --force`).
 
 ## Storage permission (hard requirement)
 

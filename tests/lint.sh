@@ -11,16 +11,9 @@ trap 'rm -rf "$TMP"' EXIT
 rc=0
 bad() { echo "not ok - $*"; rc=1; }
 
-FILES=("$ROOT/install.sh" "$ROOT"/tests/*.sh "$ROOT"/dns53/*.sh "$ROOT"/tools/*.sh)
-
-# 安装器里内嵌了两段独立脚本 (heredoc 里), shellcheck 看不到, 先抽出来
-awk '/^    cat > "\$WRAPPER_PATH" << .WRAPPER_EOF.$/{f=1;next} /^WRAPPER_EOF$/{f=0} f' \
-    "$ROOT/install.sh" >"$TMP/wrapper.sh"
-awk '/^    cat > "\$shared_path" << .SHARED_EOF.$/{f=1;next} /^SHARED_EOF$/{f=0} f' \
-    "$ROOT/install.sh" >"$TMP/opencode-shared.sh"
-[ -s "$TMP/wrapper.sh" ] || bad "没能从 install.sh 里抽出 wrapper"
-[ -s "$TMP/opencode-shared.sh" ] || bad "没能从 install.sh 里抽出 opencode-shared"
-FILES+=("$TMP/wrapper.sh" "$TMP/opencode-shared.sh")
+# wrapper / opencode-shared 的源文件在 wrapper/ (由 tools/build-wrapper.sh 嵌入 install.sh),
+# 直接检查源文件; 嵌入块是否同步由 tools/build-wrapper.sh --check 负责 (tests/unit.sh 与 CI)
+FILES=("$ROOT/install.sh" "$ROOT"/tests/*.sh "$ROOT"/dns53/*.sh "$ROOT"/tools/*.sh "$ROOT"/wrapper/*.sh)
 
 for f in "${FILES[@]}"; do
     case "$f" in

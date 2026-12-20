@@ -12,6 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: 语言包同步与占位符检查
         run: bash tools/build-locales.sh --check
+      - name: wrapper 源文件与内嵌块同步检查
+        run: bash tools/build-wrapper.sh --check
       - name: 语法检查 + ShellCheck
         run: bash tests/lint.sh
       - name: 单元测试

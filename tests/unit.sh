@@ -38,9 +38,8 @@ mkdir -p "$PREFIX" "$HOME"
 # 加载安装器的函数: 脚本末尾的 return 让它被 source 时不执行安装
 # shellcheck source=../install.sh
 source "$ROOT/install.sh"
-# 抽出生成的 wrapper, 同样只加载函数
-awk '/^    cat > "\$WRAPPER_PATH" << .WRAPPER_EOF.$/{f=1;next} /^WRAPPER_EOF$/{f=0} f' \
-    "$ROOT/install.sh" >"$SB/wrapper.sh"
+# wrapper 源文件在 wrapper/opencode.sh (由 tools/build-wrapper.sh 嵌入 install.sh), 同样只加载函数
+WRAPPER_SRC="$ROOT/wrapper/opencode.sh"
 # 安装器自己那份 backup_last_good: 只备份当前二进制与版本号
 B="$HOME/.local/opencode"; mkdir -p "$B"
 printf 'BIN-old' >"$B/opencode"; printf 'ORIG-old' >"$B/opencode.orig"
@@ -50,7 +49,7 @@ backup_last_good
     && [ ! -e "$B/opencode.orig.last-good" ] \
     && ok "安装器 backup_last_good: 只备份二进制与版本号" || bad "安装器 backup_last_good"
 # shellcheck source=/dev/null
-source "$SB/wrapper.sh"
+source "$WRAPPER_SRC"
 # wrapper 顶部带 set -euo pipefail, 会在测试脚本里"任何一步非零就退出", 关掉 -e
 set +e
 if [ -f "$REAL_CERT" ]; then export SSL_CERT_FILE="$REAL_CERT"; else unset SSL_CERT_FILE; fi
@@ -62,8 +61,9 @@ fn_body() { awk -v f="$2" '$0 ~ "^"f"\\(\\) \\{$" {on=1} on {print} on && /^\}$/
 for f in keep_last_good backup_last_good sha512_b64 verify_integrity sha256_of verify_sha256 \
          api_artifacts_json api_artifacts_query github_latest_version github_asset_sha256 \
          curl_fetch download_one download_opencode_pkg \
-         npm_dist_meta pick_consistent_copy fallback_tarball_urls oc_latest_version; do
-    [ "$(fn_body "$ROOT/install.sh" "$f")" = "$(fn_body "$SB/wrapper.sh" "$f")" ] \
+         npm_dist_meta pick_consistent_copy fallback_tarball_urls oc_latest_version \
+         normalize_profile config_read_profile resolve_source_profile; do
+    [ "$(fn_body "$ROOT/install.sh" "$f")" = "$(fn_body "$WRAPPER_SRC" "$f")" ] \
         && ok "安装器与 wrapper 的 $f 一致" || bad "安装器与 wrapper 的 $f 不一致"
 done
 
@@ -94,7 +94,8 @@ case "${OPENCODE_PTY_SOCKET_DIR:-}" in
     *) bad "wrapper 未导出 OPENCODE_PTY_SOCKET_DIR" ;;
 esac
 # 用户显式设置的 OPENCODE_PTY_SOCKET_DIR 必须保留, 不被 wrapper 覆盖
-( export OPENCODE_PTY_SOCKET_DIR=/custom/pty-sock; source "$SB/wrapper.sh"
+# shellcheck source=/dev/null
+( export OPENCODE_PTY_SOCKET_DIR=/custom/pty-sock; source "$WRAPPER_SRC"
   [ "$OPENCODE_PTY_SOCKET_DIR" = /custom/pty-sock ] ) >/dev/null 2>&1 \
     && ok "wrapper 保留用户设置的 OPENCODE_PTY_SOCKET_DIR" \
     || bad "wrapper 覆盖了用户设置的 OPENCODE_PTY_SOCKET_DIR"
@@ -257,6 +258,74 @@ trc "alpine_fetch_apk 三份各不相同 → 1" 1 alpine_fetch_apk "$FIDX" fakep
 ALPINE_BASE="$MD"; ALPINE_MIRRORS=("$MD")
 trc "alpine_fetch_apk 全部镜像都取不到 → 1" 1 alpine_fetch_apk "$FIDX" fakepkg "$SB/f.apk"
 ALPINE_BASE=""; ALPINE_MIRRORS=()
+
+# ---------- musl 运行库: 版本戳一致不重下 / 不一致刷新 / 预检不过保留旧库 ----------
+MT="$SB/musl"; mkdir -p "$MT/srv" "$MT/prefix/lib/musl" "$MT/tmp" "$MT/idx"
+# 假 apk: 目录结构与 Alpine 一致 (lib/ld-musl-…, usr/lib/libgcc_s.so.1, usr/lib/libstdc++.so.6.0.34)
+mk_apk() {
+    local d; d="$(mktemp -d)"
+    mkdir -p "$d/lib" "$d/usr/lib"
+    printf 'loader-%s\n' "$2" >"$d/lib/ld-musl-aarch64.so.1"
+    printf 'gcc-%s\n' "$2" >"$d/usr/lib/libgcc_s.so.1"
+    printf 'stdcxx-%s\n' "$2" >"$d/usr/lib/libstdc++.so.6.0.34"
+    ln -sf libstdc++.so.6.0.34 "$d/usr/lib/libstdc++.so.6"
+    tar czf "$1" -C "$d" lib usr
+    rm -rf "$d"
+}
+mk_apk "$MT/srv/musl-1.2.5-r0.apk" v2
+mk_apk "$MT/srv/libgcc-14.2.0-r4.apk" v2
+mk_apk "$MT/srv/libstdc++-14.2.0-r4.apk" v2
+printf 'C:Q1\nP:musl\nV:1.2.5-r0\n\nP:libgcc\nV:14.2.0-r4\n\nP:libstdc++\nV:14.2.0-r4\n\n' >"$MT/idx/APKINDEX"
+tar czf "$MT/srv/APKINDEX.tar.gz" -C "$MT/idx" APKINDEX
+MUSL_WANT="musl=1.2.5-r0 libgcc=14.2.0-r4 libstdc++=14.2.0-r4"
+# 现有运行库 v1 + 版本戳 ($1, 空串则不写戳) + 一个能跑的现有二进制
+musl_reset() {
+    printf 'loader-v1\n' >"$MT/prefix/lib/ld-musl-aarch64.so.1"
+    chmod +x "$MT/prefix/lib/ld-musl-aarch64.so.1"
+    printf 'stdcxx-v1\n' >"$MT/prefix/lib/musl/libstdc++.so.6"
+    printf 'gcc-v1\n' >"$MT/prefix/lib/musl/libgcc_s.so.1"
+    printf '#!/bin/sh\necho 1.0\n' >"$MT/opencode"; chmod +x "$MT/opencode"
+    rm -f "$MT/stamp"
+    if [ -n "$1" ]; then printf '%s\n' "$1" >"$MT/stamp"; fi
+    return 0
+}
+# 在子 shell 里把路径指到沙箱再跑 install_musl_libs ($1=镜像, 默认本地服务)
+musl_run() {
+    (
+        PREFIX="$MT/prefix"; INTERP="$PREFIX/lib/ld-musl-aarch64.so.1"; RPATH="$PREFIX/lib/musl"
+        MUSL_STAMP="$MT/stamp"; OPENCODE_DIR="$MT"; TMP_BASE="$MT/tmp"; REAL_BIN="$MT/opencode"
+        ALPINE_MIRRORS=("${1:-http://127.0.0.1:$PORT/musl/srv}"); ALPINE_BASE=""
+        install_musl_libs
+    ) >/dev/null 2>&1
+}
+musl_loader() { cat "$MT/prefix/lib/ld-musl-aarch64.so.1"; }
+
+musl_reset "$MUSL_WANT"; musl_run
+[ "$(musl_loader)" = loader-v1 ] \
+    && ok "musl 运行库: 版本戳一致 → 不重下" || bad "版本戳一致却重下了: $(musl_loader)"
+
+musl_reset "musl=1.2.4-r0 libgcc=13.2.0-r0 libstdc++=13.2.0-r0"; musl_run
+[ "$(musl_loader)" = loader-v2 ] && [ "$(cat "$MT/stamp")" = "$MUSL_WANT" ] \
+    && ok "musl 运行库: 版本戳不一致 → 刷新并更新版本戳" \
+    || bad "刷新失败: $(musl_loader) / $(cat "$MT/stamp" 2>/dev/null)"
+
+musl_reset "musl=1.2.4-r0 libgcc=13.2.0-r0 libstdc++=13.2.0-r0"
+printf 'not a binary\n' >"$MT/opencode"; chmod +x "$MT/opencode"
+musl_run
+[ "$(musl_loader)" = loader-v1 ] \
+    && ok "musl 运行库: 新库带不动现有二进制 → 保留旧库" || bad "预检失败却刷新了: $(musl_loader)"
+
+musl_reset "$MUSL_WANT"
+OPENCODE_REFRESH_MUSL=1 musl_run
+[ "$(musl_loader)" = loader-v2 ] \
+    && ok "musl 运行库: OPENCODE_REFRESH_MUSL=1 强制刷新" || bad "强制刷新失败: $(musl_loader)"
+
+musl_reset "$MUSL_WANT"; musl_run "http://127.0.0.1:1/nope"
+[ "$(musl_loader)" = loader-v1 ] \
+    && ok "musl 运行库: 索引取不到但库已就绪 → 保留现有库" || bad "索引失败却动了库: $(musl_loader)"
+
+rm -f "$MT/prefix/lib/ld-musl-aarch64.so.1"
+musl_run "http://127.0.0.1:1/nope" && bad "缺库 + 索引取不到应失败" || ok "musl 运行库: 缺库且索引取不到 → 报错退出"
 
 # ---------- 多镜像交叉比对 ----------
 r=0; out="$(printf '1.0 a /p/a\n1.0 a /p/b\n' | pick_consistent_copy)" || r=$?
@@ -478,6 +547,7 @@ grep -q 'tuna.tsinghua.edu.cn/termux' "$ROOT/install.sh" \
 
 # ---------- 多语言 / 持久配置 / 来源 profile ----------
 t "语言包与 install.sh 内嵌块同步" bash "$ROOT/tools/build-locales.sh" --check
+t "wrapper 与 install.sh 内嵌块同步" bash "$ROOT/tools/build-wrapper.sh" --check
 
 load_locale en
 out="$(msg OC_LATEST 1.2.3)"
@@ -505,6 +575,36 @@ rm -f "$CONFIG_FILE"
 
 [ "$(source_profile_for_lang en)" = official ] && [ "$(source_profile_for_lang zh-CN)" = china ] \
     && ok "语言映射来源 profile (en=official, zh-CN=china)" || bad "来源 profile 映射"
+
+# 来源 profile 与语言解耦: 显式参数 > OPENCODE_SOURCE_PROFILE > 配置文件 > 语言映射
+rm -f "$CONFIG_FILE"; load_locale zh-CN
+[ "$(resolve_source_profile official)" = official ] && [ "$(resolve_source_profile china)" = china ] \
+    && [ "$(resolve_source_profile zh)" = china ] \
+    && ok "resolve_source_profile: 显式参数 (official/china/zh)" || bad "resolve_source_profile 显式参数"
+resolve_source_profile bogus >/dev/null 2>&1 && bad "非法 profile 应失败" || ok "resolve_source_profile: 非法值被拒绝"
+[ "$(resolve_source_profile)" = china ] && ok "无配置时跟随语言 (zh-CN → china)" || bad "无配置时应为 china"
+[ "$(OPENCODE_SOURCE_PROFILE=official resolve_source_profile)" = official ] \
+    && ok "OPENCODE_SOURCE_PROFILE 覆盖语言映射" || bad "env 覆盖语言"
+config_write_profile official
+[ "$(resolve_source_profile)" = official ] \
+    && ok "配置文件 profile 覆盖语言映射 (中文界面 + 官方源)" || bad "配置 profile: $(resolve_source_profile)"
+[ "$(OPENCODE_SOURCE_PROFILE=china resolve_source_profile)" = china ] \
+    && ok "OPENCODE_SOURCE_PROFILE 优先于配置文件" || bad "env 应优先于配置"
+[ "$(resolve_source_profile official)" = official ] \
+    && ok "显式参数优先于 env 与配置" || bad "显式参数优先级"
+printf 'lang=zh-CN\nother=keep\n' >"$CONFIG_FILE"; config_write_profile china
+grep -qx 'lang=zh-CN' "$CONFIG_FILE" && grep -qx 'other=keep' "$CONFIG_FILE" && grep -qx 'profile=china' "$CONFIG_FILE" \
+    && ok "config_write_profile 写入 profile 并保留其它配置" || bad "profile 写回内容: $(cat "$CONFIG_FILE")"
+rm -f "$CONFIG_FILE"; load_locale en
+( apply_source_profile bogus ) >/dev/null 2>&1 && bad "apply_source_profile 非法值应失败" || ok "apply_source_profile: 非法值报错"
+apply_source_profile china
+[ "$SOURCE_PROFILE" = china ] && [ "${#ALPINE_MIRRORS[@]}" = 4 ] \
+    && ok "apply_source_profile 显式 china (英文界面 + 国内镜像)" || bad "apply_source_profile china: $SOURCE_PROFILE"
+apply_source_profile
+[ "$SOURCE_PROFILE" = official ] && [ "${#ALPINE_MIRRORS[@]}" = 1 ] \
+    && ok "apply_source_profile 无参回到语言映射 (en → official)" || bad "apply_source_profile 默认: $SOURCE_PROFILE"
+out="$(OPENCODE_LANG=en OPENCODE_SOURCE_PROFILE=china bash -c 'source "$1" >/dev/null 2>&1; printf "%s" "${#SCRIPT_VERSION_URLS[@]}"' _ "$WRAPPER_SRC")"
+[ "$out" = 3 ] && ok "wrapper: 英文界面 + OPENCODE_SOURCE_PROFILE=china → 三镜像" || bad "wrapper profile env: $out"
 
 # 交互语言提示不能在 $(prompt_language) 中被吞掉 (提示走 stderr, stdout 只返回语言代码)
 if command -v script >/dev/null 2>&1; then
@@ -556,10 +656,10 @@ LOAD_LOCALE_OUT="$(load_locale zh-CN; apply_source_profile; printf '%s|%s|%s|%s'
 load_locale en; apply_source_profile
 
 # wrapper 的来源 URL 也必须按语言 profile 切换 (重新在子 shell 里 source wrapper)
-out="$(OPENCODE_LANG=en bash -c 'source "$1" >/dev/null 2>&1; printf "%s|%s|%s|%s" "${#SCRIPT_VERSION_URLS[@]}" "${SCRIPT_VERSION_URLS[0]}" "${#INSTALLER_URLS[@]}" "${INSTALLER_URLS[0]}"' _ "$SB/wrapper.sh")"
+out="$(OPENCODE_LANG=en bash -c 'source "$1" >/dev/null 2>&1; printf "%s|%s|%s|%s" "${#SCRIPT_VERSION_URLS[@]}" "${SCRIPT_VERSION_URLS[0]}" "${#INSTALLER_URLS[@]}" "${INSTALLER_URLS[0]}"' _ "$WRAPPER_SRC")"
 [[ "$out" == "1|https://raw.githubusercontent.com/xkxxs/opencode-termux/main/VERSION?t=__TS__|1|https://raw.githubusercontent.com/xkxxs/opencode-termux/main/install.sh?t=__TS__" ]] \
     && ok "wrapper English profile: VERSION/install 仅 GitHub raw" || bad "wrapper English URLs: $out"
-out="$(OPENCODE_LANG=zh-CN bash -c 'source "$1" >/dev/null 2>&1; printf "%s|%s|%s|%s" "${#SCRIPT_VERSION_URLS[@]}" "${SCRIPT_VERSION_URLS[0]}" "${#INSTALLER_URLS[@]}" "${INSTALLER_URLS[0]}"' _ "$SB/wrapper.sh")"
+out="$(OPENCODE_LANG=zh-CN bash -c 'source "$1" >/dev/null 2>&1; printf "%s|%s|%s|%s" "${#SCRIPT_VERSION_URLS[@]}" "${SCRIPT_VERSION_URLS[0]}" "${#INSTALLER_URLS[@]}" "${INSTALLER_URLS[0]}"' _ "$WRAPPER_SRC")"
 [[ "$out" == "3|https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/opencode-termux/main/VERSION?t=__TS__|3|https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/opencode-termux/main/install.sh?t=__TS__" ]] \
     && ok "wrapper 中文 profile: VERSION/install 三镜像 (gh-proxy 优先)" || bad "wrapper 中文 URLs: $out"
 
@@ -567,16 +667,33 @@ write_locale_catalogs || true
 [ -s "$OPENCODE_DIR/locales/en.sh" ] && [ -s "$OPENCODE_DIR/locales/zh-CN.sh" ] \
     && ok "write_locale_catalogs 写出 wrapper 语言包" || bad "wrapper 语言包缺失"
 config_write_lang zh-CN
-out="$(bash -c 'source "$1"; msg OC_LATEST 1.2.3' _ "$SB/wrapper.sh" 2>/dev/null)"
+out="$(bash -c 'source "$1"; msg OC_LATEST 1.2.3' _ "$WRAPPER_SRC" 2>/dev/null)"
 [[ "$out" == *"最新版本: 1.2.3"* ]] && ok "wrapper 按持久配置加载中文语言包" || bad "wrapper 中文输出: $out"
 config_write_lang en
-out="$(bash -c 'source "$1"; msg OC_LATEST 1.2.3' _ "$SB/wrapper.sh" 2>/dev/null)"
+out="$(bash -c 'source "$1"; msg OC_LATEST 1.2.3' _ "$WRAPPER_SRC" 2>/dev/null)"
 [[ "$out" == *"Latest version: 1.2.3"* ]] && ok "wrapper 按持久配置加载英文语言包" || bad "wrapper 英文输出: $out"
 rm -f "$CONFIG_FILE"
 
 rc=0; out="$(bash "$ROOT/install.sh" --lang xx 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"Unsupported language: xx"* ]] \
     && ok "--lang 非法值被拒绝并输出英文提示" || bad "--lang 非法值: rc=$rc out=$out"
+
+# --help / --version 只读, 未知参数报错 (不能像以前那样静默开始安装)
+rc=0; out="$(bash "$ROOT/install.sh" --help 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"Usage: bash install.sh"* ]] && [[ "$out" == *"--profile official|china"* ]] \
+    && ok "--help 打印用法并正常退出 (不进入安装)" || bad "--help: rc=$rc out=$out"
+rc=0; out="$(bash "$ROOT/install.sh" --version 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"$SCRIPT_VERSION"* ]] \
+    && ok "--version 打印脚本版本" || bad "--version: rc=$rc out=$out"
+rc=0; out="$(bash "$ROOT/install.sh" --bogus-flag 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"Unknown option: --bogus-flag"* ]] \
+    && ok "未知参数报错退出 (不会静默开始安装)" || bad "未知参数: rc=$rc out=$out"
+rc=0; out="$(bash "$ROOT/install.sh" --profile bogus 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"Unsupported source profile: bogus"* ]] \
+    && ok "--profile 非法值被拒绝" || bad "--profile 非法值: rc=$rc out=$out"
+rc=0; out="$(bash "$ROOT/install.sh" --profile china --version 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [ ! -e "$CONFIG_FILE" ] \
+    && ok "只读操作 (--version) 不写配置" || bad "只读操作写了配置: $(cat "$CONFIG_FILE" 2>/dev/null)"
 
 # ---------- 被 source 时不安装 ----------
 # 这两个脚本能走到这里, 说明 source 它们没有触发安装/启动 (否则早就在这里失败了)

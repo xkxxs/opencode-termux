@@ -54,6 +54,9 @@ LC=(
   [ALPINE_APK_CANNOT_DECIDE]='无法判断哪一份 %s 是对的, 已放弃'
   [ALPINE_APK_OK]='%s (取到 %d 份, %d 份一致)'
   [ALPINE_LIBS_READY]='musl 运行库已就绪 (ld-musl + libstdc++ + libgcc)'
+  [ALPINE_LIBS_REFRESH]='刷新 musl 运行库 (已装: %s; 索引: %s)'
+  [ALPINE_LIBS_REFRESH_SKIP]='新版 Alpine 运行库带不动已安装的二进制, 保留现有运行库'
+  [ALPINE_NO_INDEX_KEEP]='读不到 Alpine 索引, 保留已安装的 musl 运行库'
   [ALPINE_FETCH_MUSL]='获取 musl 动态链接器 (Alpine musl 包)…'
   [ALPINE_MUSL_UNPACK_FAIL]='musl.apk 解压失败'
   [ALPINE_MUSL_CONTENT_BAD]='musl.apk 内容异常'
@@ -127,6 +130,21 @@ LC=(
   [LANG_SET]='语言: %s'
   [LOCALE_WRITE_FAIL]='写入语言包目录 %s 失败, wrapper 提示可能不可用'
   [LANG_UNSUPPORTED]='不支持的语言: %s (可选 en 或 zh-CN)'
+  [UNKNOWN_ARG]='未知参数: %s (用法见: bash install.sh --help)'
+  [VERSION_LINE]='安装脚本版本 %s'
+  [PROFILE_UNSUPPORTED]='不支持的来源 profile: %s (可选 official 或 china)'
+  [PROFILE_SET]='来源 profile 已保存: %s'
+  [PROFILE_ACTIVE]='下载来源 profile: %s (可用 --profile official|china 覆盖)'
+  [HELP_BODY]='用法: bash install.sh [选项]
+
+    (无参数)          在 Termux 上安装或更新 OpenCode (交互)
+    --yes, -y         非交互: 跳过 pkg upgrade、换源和存储权限询问
+    --lang en|zh-CN   界面语言 (写入 ~/.config/opencode-termux/config)
+    --profile official|china
+                      下载来源 profile (写入配置; 默认跟随语言)
+    --uninstall       卸载 OpenCode、wrapper 和 ~/.local/opencode (保留 dns53)
+    --help, -h        显示本帮助
+    --version, -V     打印安装脚本版本'
   [CONFIG_WRITE_FAIL]='写入配置 %s 失败, 语言仅在本次生效'
   [NONINTERACTIVE_SKIP]='非交互模式: 跳过 pkg upgrade / 镜像切换 / 存储权限弹窗'
   [STORAGE_REQUIRED_FAIL]='未授权存储权限: 请先执行 termux-setup-storage 并允许 Termux 访问存储, 然后重跑安装'

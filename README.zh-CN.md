@@ -32,7 +32,7 @@ opencode
 ```
 
 要求：**Termux + aarch64 (ARM64)**，不需要 root，也不需要 proot。
-默认约占 530MB 磁盘（当前版 + 上一版，各约 265MB；关闭回滚备份后约 265MB），详见[磁盘占用](#磁盘占用)。
+默认约占 530MB 磁盘（当前版 + 上一版，各约 265MB；关闭回滚备份后约 265MB），更新瞬间峰值约 900MB，详见[磁盘占用](#磁盘占用)。
 
 <details>
 <summary>拉不动？换另外两个镜像</summary>
@@ -230,7 +230,7 @@ Android 没有 `/etc/resolv.conf`，musl 程序会回退到 `127.0.0.1:53`，而
 
 1. `dns-bootstrap` 实测当前网络可用的公网 DNS，写入 `$PREFIX/etc/resolv.conf`；
 2. 复制一份私有 musl loader，把编译死的 `/etc/resolv.conf` 原地改写成 `/sdcard/.oc-resolv`；
-3. wrapper 每次启动同步 DNS 配置，并每 5 分钟重新探测一次。
+3. wrapper 每次启动同步 DNS 配置：若 `$PREFIX/etc/resolv.conf` 距上次写入超过 5 分钟，启动前会用 `dns-bootstrap` 重新探测一次上游 DNS。运行中的会话不会中途重测，切换网络后请重启 `opencode`。
 
 共享存储权限是硬性前提：安装时拒绝就退出，运行时被收回则直接报错退出。
 
@@ -250,7 +250,8 @@ bash ~/.local/share/dns53/install.sh --status     # 查看 dns53 状态
 | `ld-musl-aarch64.so.1` | 私有 musl loader（约 707KB） |
 | `locales/` | wrapper 提示用的语言包（`en.sh`、`zh-CN.sh`） |
 
-默认总计约 530MB。不再保存未打补丁的原件：补丁只改 interpreter，重复施加是幂等的；
+默认总计约 530MB；更新瞬间峰值约 900MB（下载的约 130MB 包与解压出的约 265MB 新二进制，会和当前版、
+上一版同时存在，更新完即删除）。不再保存未打补丁的原件：补丁只改 interpreter，重复施加是幂等的；
 二进制损坏或补丁失效时直接重新下载（`opencode update --force`）。
 
 如果不需要回滚，可以关掉上一版备份，省下约 265MB，也省掉每次更新复制 265MB 的写入。
@@ -335,13 +336,17 @@ registry（例如 npmmirror）；失败时自动回退到 opencode.ai / gh-proxy
 
 ## 开发与测试
 
-仓库结构：`install.sh` 是安装器，里面内嵌了生成的 wrapper（`opencode` 命令）和 `opencode-shared`；
+仓库结构：`install.sh` 是安装器（其中的语言包块与 wrapper 块是生成产物）；
+`wrapper/opencode.sh` 与 `wrapper/opencode-shared.sh` 是 wrapper 源文件（由 `tools/build-wrapper.sh` 嵌入 `install.sh`）；
 `locales/en.sh` 与 `locales/zh-CN.sh` 是语言包源文件（由 `tools/build-locales.sh` 嵌入 `install.sh`）；
 `dns53/` 是独立的 DNS 组件；`tests/` 是测试；文档英文在 `docs/en/`，中文在 `docs/zh-CN/`。
 
-改了 `locales/*.sh` 后执行 `bash tools/build-locales.sh` 重新嵌入，CI 会用 `bash tools/build-locales.sh --check` 检查同步和占位符一致性。
+改了 `locales/*.sh` 后执行 `bash tools/build-locales.sh` 重新嵌入，改了 `wrapper/*.sh` 后执行 `bash tools/build-wrapper.sh` 重新嵌入；
+CI 会用两者的 `--check` 检查同步（语言包还会查占位符一致性）。不要手改 `install.sh` 里生成的块。
 
 ```bash
+bash tools/build-locales.sh --check   # 语言包同步 + 占位符一致性
+bash tools/build-wrapper.sh --check   # wrapper 源文件与内嵌块同步
 bash tests/lint.sh          # 语法检查 + ShellCheck (没装 shellcheck 时只查语法: pkg install shellcheck)
 bash tests/unit.sh          # 单元测试: 全程在临时目录里跑, 不碰真实安装; 需要联网 (npm / Alpine 的元数据)
 bash tests/integration.sh   # 集成测试: 在真机上跑完整安装器 —— 会改动这台机器上真实的安装, 只在测试机上跑

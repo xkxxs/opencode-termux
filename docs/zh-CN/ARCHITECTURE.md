@@ -27,6 +27,8 @@
 界面语言优先级：`--lang` > `OPENCODE_LANG` > `~/.config/opencode-termux/config`（`lang=en|zh-CN`，遵循 `XDG_CONFIG_HOME`）> `LC_ALL`/`LC_MESSAGES`/`LANG` > English。
 交互安装第一步询问 English / 中文；`--lang` 和交互选择写入配置文件。语言包源文件在 `locales/en.sh`、`locales/zh-CN.sh`，
 由 `tools/build-locales.sh` 嵌入 `install.sh`；安装时写出到 `~/.local/opencode/locales/` 供 wrapper 使用。
+wrapper 源文件在 `wrapper/opencode.sh`、`wrapper/opencode-shared.sh`，由 `tools/build-wrapper.sh` 嵌入 `install.sh`
+（生成 `WRAPPER_BODY` / `SHARED_BODY`），安装时写出到 `~/.local/bin/`。
 
 **语言决定下载来源 profile**：
 
@@ -108,7 +110,7 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 |---|---|
 | OpenCode 包（npm tarball） | 对照 registry 元数据里的 `dist.integrity` 算 SHA-512，不符就换源；**取不到校验值就不下载** |
 | OpenCode 包（GitHub / opencode.ai tar.gz） | 用 opencode.ai API 给出的 SHA-256 校验；API 不可用时退回 GitHub asset digest 或同版本 `SHA256SUMS`；都拿不到就跳过该源 |
-| musl 运行库（Alpine `.apk`） | 多个 Alpine 镜像各取一份，至少两份内容相同才采用；各不相同就放弃 |
+| musl 运行库（Alpine `.apk`） | 每个可达的 Alpine 镜像各取一份（`official` profile 只有一个镜像）；取到两份及以上时要求多数一致，各不相同就放弃；只取到一份时直接采用 |
 | 安装脚本、dns53 组件（中文 profile: gh-proxy / jsDelivr / raw；英文 profile: raw 官方源） | 中文 profile 三路**并行**拉取（单次总时限 25 秒；gh-proxy 加时间戳绕过缓存），各镜像的副本放在一起比对：版本号相同的副本内容必须一致，否则拒绝执行；版本号不同（jsDelivr 缓存滞后）则取版本最高的那份。英文 profile 只用 GitHub raw，无镜像交叉比对 |
 
 只有一份副本可比对时（其余镜像不可达或缓存滞后）会提示“只有一份可用副本……跳过交叉比对”，照常继续。
@@ -175,7 +177,8 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 | `opencode.last-good` | 上一版，供回滚 | 默认；安装时选不保留或 `OPENCODE_KEEP_LAST_GOOD=0` 时不保留 |
 | `ld-musl-aarch64.so.1` | 私有 musl loader | 总是 |
 
-默认约 530MB，关掉回滚副本后约 265MB。未打补丁的原件不再保留：补丁只改 interpreter，
+默认约 530MB，关掉回滚副本后约 265MB；更新瞬间峰值约 900MB（下载的包与解压出的新二进制，
+会和当前版、上一版同时存在）。未打补丁的原件不再保留：补丁只改 interpreter，
 重复施加是幂等的；二进制损坏或补丁失效时整份重新下载。
 
 ## 存储权限（硬性前提）

@@ -54,6 +54,9 @@ LC=(
   [ALPINE_APK_CANNOT_DECIDE]='Cannot tell which copy of %s is valid; giving up'
   [ALPINE_APK_OK]='%s (%d copies fetched, %d identical)'
   [ALPINE_LIBS_READY]='musl runtime libraries already ready (ld-musl + libstdc++ + libgcc)'
+  [ALPINE_LIBS_REFRESH]='Refreshing musl runtime libraries (installed: %s; index: %s)'
+  [ALPINE_LIBS_REFRESH_SKIP]='New Alpine runtime libraries do not run the installed binary; keeping the current ones'
+  [ALPINE_NO_INDEX_KEEP]='Could not read the Alpine index; keeping the installed musl runtime libraries'
   [ALPINE_FETCH_MUSL]='Fetching musl dynamic loader (Alpine musl package)…'
   [ALPINE_MUSL_UNPACK_FAIL]='Failed to unpack musl.apk'
   [ALPINE_MUSL_CONTENT_BAD]='Unexpected musl.apk content'
@@ -127,6 +130,21 @@ LC=(
   [LANG_SET]='Language: %s'
   [LOCALE_WRITE_FAIL]='Could not write locale catalogs under %s; wrapper messages may be unavailable'
   [LANG_UNSUPPORTED]='Unsupported language: %s (choose en or zh-CN)'
+  [UNKNOWN_ARG]='Unknown option: %s (see: bash install.sh --help)'
+  [VERSION_LINE]='Installer script version %s'
+  [PROFILE_UNSUPPORTED]='Unsupported source profile: %s (choose official or china)'
+  [PROFILE_SET]='Source profile saved: %s'
+  [PROFILE_ACTIVE]='Download source profile: %s (override: --profile official|china)'
+  [HELP_BODY]='Usage: bash install.sh [options]
+
+    (no options)      install or update OpenCode on Termux (interactive)
+    --yes, -y         non-interactive: skip pkg upgrade, mirror switching and the storage dialog
+    --lang en|zh-CN   interface language (saved to ~/.config/opencode-termux/config)
+    --profile official|china
+                      download source profile (saved; default follows the language)
+    --uninstall       remove OpenCode, the wrapper and ~/.local/opencode (keeps dns53)
+    --help, -h        show this help
+    --version, -V     print the installer version'
   [CONFIG_WRITE_FAIL]='Could not write config %s; language applies to this run only'
   [NONINTERACTIVE_SKIP]='Non-interactive mode: skipping pkg upgrade / mirror switching / storage dialog'
   [STORAGE_REQUIRED_FAIL]='Storage permission not granted: run termux-setup-storage, allow Termux storage access, then rerun'

@@ -91,6 +91,9 @@ LC=(
   [ALPINE_APK_CANNOT_DECIDE]='Cannot tell which copy of %s is valid; giving up'
   [ALPINE_APK_OK]='%s (%d copies fetched, %d identical)'
   [ALPINE_LIBS_READY]='musl runtime libraries already ready (ld-musl + libstdc++ + libgcc)'
+  [ALPINE_LIBS_REFRESH]='Refreshing musl runtime libraries (installed: %s; index: %s)'
+  [ALPINE_LIBS_REFRESH_SKIP]='New Alpine runtime libraries do not run the installed binary; keeping the current ones'
+  [ALPINE_NO_INDEX_KEEP]='Could not read the Alpine index; keeping the installed musl runtime libraries'
   [ALPINE_FETCH_MUSL]='Fetching musl dynamic loader (Alpine musl package)…'
   [ALPINE_MUSL_UNPACK_FAIL]='Failed to unpack musl.apk'
   [ALPINE_MUSL_CONTENT_BAD]='Unexpected musl.apk content'
@@ -164,6 +167,21 @@ LC=(
   [LANG_SET]='Language: %s'
   [LOCALE_WRITE_FAIL]='Could not write locale catalogs under %s; wrapper messages may be unavailable'
   [LANG_UNSUPPORTED]='Unsupported language: %s (choose en or zh-CN)'
+  [UNKNOWN_ARG]='Unknown option: %s (see: bash install.sh --help)'
+  [VERSION_LINE]='Installer script version %s'
+  [PROFILE_UNSUPPORTED]='Unsupported source profile: %s (choose official or china)'
+  [PROFILE_SET]='Source profile saved: %s'
+  [PROFILE_ACTIVE]='Download source profile: %s (override: --profile official|china)'
+  [HELP_BODY]='Usage: bash install.sh [options]
+
+    (no options)      install or update OpenCode on Termux (interactive)
+    --yes, -y         non-interactive: skip pkg upgrade, mirror switching and the storage dialog
+    --lang en|zh-CN   interface language (saved to ~/.config/opencode-termux/config)
+    --profile official|china
+                      download source profile (saved; default follows the language)
+    --uninstall       remove OpenCode, the wrapper and ~/.local/opencode (keeps dns53)
+    --help, -h        show this help
+    --version, -V     print the installer version'
   [CONFIG_WRITE_FAIL]='Could not write config %s; language applies to this run only'
   [NONINTERACTIVE_SKIP]='Non-interactive mode: skipping pkg upgrade / mirror switching / storage dialog'
   [STORAGE_REQUIRED_FAIL]='Storage permission not granted: run termux-setup-storage, allow Termux storage access, then rerun'
@@ -295,6 +313,9 @@ LC=(
   [ALPINE_APK_CANNOT_DECIDE]='无法判断哪一份 %s 是对的, 已放弃'
   [ALPINE_APK_OK]='%s (取到 %d 份, %d 份一致)'
   [ALPINE_LIBS_READY]='musl 运行库已就绪 (ld-musl + libstdc++ + libgcc)'
+  [ALPINE_LIBS_REFRESH]='刷新 musl 运行库 (已装: %s; 索引: %s)'
+  [ALPINE_LIBS_REFRESH_SKIP]='新版 Alpine 运行库带不动已安装的二进制, 保留现有运行库'
+  [ALPINE_NO_INDEX_KEEP]='读不到 Alpine 索引, 保留已安装的 musl 运行库'
   [ALPINE_FETCH_MUSL]='获取 musl 动态链接器 (Alpine musl 包)…'
   [ALPINE_MUSL_UNPACK_FAIL]='musl.apk 解压失败'
   [ALPINE_MUSL_CONTENT_BAD]='musl.apk 内容异常'
@@ -368,6 +389,21 @@ LC=(
   [LANG_SET]='语言: %s'
   [LOCALE_WRITE_FAIL]='写入语言包目录 %s 失败, wrapper 提示可能不可用'
   [LANG_UNSUPPORTED]='不支持的语言: %s (可选 en 或 zh-CN)'
+  [UNKNOWN_ARG]='未知参数: %s (用法见: bash install.sh --help)'
+  [VERSION_LINE]='安装脚本版本 %s'
+  [PROFILE_UNSUPPORTED]='不支持的来源 profile: %s (可选 official 或 china)'
+  [PROFILE_SET]='来源 profile 已保存: %s'
+  [PROFILE_ACTIVE]='下载来源 profile: %s (可用 --profile official|china 覆盖)'
+  [HELP_BODY]='用法: bash install.sh [选项]
+
+    (无参数)          在 Termux 上安装或更新 OpenCode (交互)
+    --yes, -y         非交互: 跳过 pkg upgrade、换源和存储权限询问
+    --lang en|zh-CN   界面语言 (写入 ~/.config/opencode-termux/config)
+    --profile official|china
+                      下载来源 profile (写入配置; 默认跟随语言)
+    --uninstall       卸载 OpenCode、wrapper 和 ~/.local/opencode (保留 dns53)
+    --help, -h        显示本帮助
+    --version, -V     打印安装脚本版本'
   [CONFIG_WRITE_FAIL]='写入配置 %s 失败, 语言仅在本次生效'
   [NONINTERACTIVE_SKIP]='非交互模式: 跳过 pkg upgrade / 镜像切换 / 存储权限弹窗'
   [STORAGE_REQUIRED_FAIL]='未授权存储权限: 请先执行 termux-setup-storage 并允许 Termux 访问存储, 然后重跑安装'
@@ -445,6 +481,9 @@ LOCALE_ZH_CN_EOF
 # <<< LOCALES END <<<
 
 # ---------- 常量 ----------
+# 模板里写死的标准 Termux 前缀 (wrapper 的 shebang 与 PREFIX 默认值); 生成 wrapper 时
+# 若实际 $PREFIX 与它不同 (Termux fork), 会把模板里的这段前缀整体替换成实际值
+STD_PREFIX="/data/data/com.termux/files/usr"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
@@ -467,6 +506,8 @@ mkdir -p "$TMP_BASE" 2>/dev/null || true
 # 私有 loader 副本: 唯一目的是把编译死的 "/etc/resolv.conf" 原地改成
 # /sdcard/.oc-resolv (Android 上无 root 唯一够短的可写路径)。系统 loader 不动。
 MUSL_LOADER="$OPENCODE_DIR/ld-musl-aarch64.so.1"
+# 记录 musl 运行库的 Alpine 版本 (install_musl_libs 写入), 用来判断是否需要刷新运行库
+MUSL_STAMP="$OPENCODE_DIR/.musl-version"
 RESOLV_SRC="$PREFIX/etc/resolv.conf"
 RESOLV_SHIM="/sdcard/.oc-resolv"
 CERT_FILE="$PREFIX/etc/tls/cert.pem"
@@ -522,6 +563,36 @@ source_profile_for_lang() {
     esac
 }
 
+# 来源 profile 与界面语言解耦: 语言只决定文案, 下载来源可以单独指定。
+# 优先级: 显式参数 (--profile) > OPENCODE_SOURCE_PROFILE > 配置文件 (profile=) > 语言映射。
+normalize_profile() {
+    case "${1:-}" in
+        official|global|en|en-*|en_*|EN|EN-*|EN_*) printf 'official' ;;
+        china|cn|zh|zh-*|zh_*|ZH|ZH-*|ZH_*) printf 'china' ;;
+        *) return 1 ;;
+    esac
+}
+config_read_profile() {
+    local f="$CONFIG_FILE" v=""
+    [ -f "$f" ] || return 1
+    v="$(sed -n 's/^[[:space:]]*profile[[:space:]]*=[[:space:]]*//p' "$f" 2>/dev/null | tail -n1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+    [ -n "$v" ] || return 1
+    normalize_profile "$v"
+}
+# shellcheck disable=SC2120  # $1 可选: 多数调用点不传参 (按 环境变量/配置/语言 解析)
+resolve_source_profile() {
+    local explicit="${1:-}" v=""
+    if [ -n "$explicit" ]; then
+        if v="$(normalize_profile "$explicit")"; then printf '%s' "$v"; return 0; fi
+        return 1
+    fi
+    if [ -n "${OPENCODE_SOURCE_PROFILE:-}" ]; then
+        if v="$(normalize_profile "$OPENCODE_SOURCE_PROFILE")"; then printf '%s' "$v"; return 0; fi
+    fi
+    if v="$(config_read_profile)"; then printf '%s' "$v"; return 0; fi
+    source_profile_for_lang "$LANG_CODE"
+}
+
 msg() {
     local key="$1"; shift
     if [ -n "${LC[$key]+x}" ]; then
@@ -532,19 +603,22 @@ msg() {
     fi
 }
 
-config_write_lang() {
-    local code="$1" dir tmp
+# $1=键名 $2=值: 只替换该键, 其它行原样保留 (lang / profile 共用)
+config_write_key() {
+    local key="$1" val="$2" dir tmp
     dir="${CONFIG_FILE%/*}"
     mkdir -p "$dir" 2>/dev/null || return 1
     tmp="$CONFIG_FILE.tmp.$$"
     if [ -f "$CONFIG_FILE" ]; then
-        grep -v '^[[:space:]]*lang[[:space:]]*=' "$CONFIG_FILE" >"$tmp" 2>/dev/null || : >"$tmp"
+        grep -v "^[[:space:]]*${key}[[:space:]]*=" "$CONFIG_FILE" >"$tmp" 2>/dev/null || : >"$tmp"
     else
         : >"$tmp"
     fi
-    printf 'lang=%s\n' "$code" >>"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    printf '%s=%s\n' "$key" "$val" >>"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
     mv -f "$tmp" "$CONFIG_FILE" 2>/dev/null || { rm -f "$tmp"; return 1; }
 }
+config_write_lang() { config_write_key lang "$1"; }
+config_write_profile() { config_write_key profile "$1"; }
 
 load_locale() {
     local code="$1"
@@ -555,8 +629,9 @@ load_locale() {
     LANG_CODE="$code"
 }
 
+# $1=显式 profile (可选, 来自 --profile); 非法值直接报错, 不静默降级
 apply_source_profile() {
-    SOURCE_PROFILE="$(source_profile_for_lang "$LANG_CODE")"
+    SOURCE_PROFILE="$(resolve_source_profile "${1:-}")" || fail PROFILE_UNSUPPORTED "${1:-}"
     if [ "$SOURCE_PROFILE" = "china" ]; then
         DNS53_RAW_BASES=(
             "https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/opencode-termux/main/dns53"
@@ -588,7 +663,7 @@ write_locale_catalogs() {
 
 # 被 source 时 (测试) 或 main 解析语言前: 默认英文 + 官方源 profile。
 LANG_CODE="${LANG_CODE:-en}"
-SOURCE_PROFILE="$(source_profile_for_lang "$LANG_CODE")"
+SOURCE_PROFILE="$(resolve_source_profile)"
 apply_source_profile
 
 # ---------- 颜色 ----------
@@ -1254,7 +1329,9 @@ alpine_select_mirror() {
         fi
         warn ALPINE_UNAVAILABLE "$(apk_mirror_host "$m")"
     done
-    fail ALPINE_NO_INDEX
+    # 不直接 fail: 调用方要区分"运行库已就绪 (只是没法核对版本)"和"必须下载"两种情况
+    warn ALPINE_NO_INDEX
+    return 1
 }
 
 # 输出 APKINDEX 文本 (纯文本索引)。两种解压方式都试: 某些 tar 不认 apk 的
@@ -1330,41 +1407,89 @@ alpine_fetch_apk() {
 }
 
 # 需要: ld-musl-aarch64.so.1 + libstdc++.so.6 + libgcc_s.so.1
-# 已存在则跳过 (幂等)
+# 幂等 + 可刷新: 三个文件都在、且版本戳 (.musl-version) 与索引里的当前版本一致就跳过;
+# Alpine latest-stable 会滚动, 新版 opencode 可能需要更新的 libstdc++ 符号, 所以每次都
+# 对一下版本戳, 不一致 (或 OPENCODE_REFRESH_MUSL=1) 才重新下载安装。自动刷新前先用新库
+# 跑一遍现有二进制, 带不动就保留现有运行库, 不会把一个能用的安装刷坏。
 install_musl_libs() {
-    if [ -x "$INTERP" ] && [ -f "$RPATH/libstdc++.so.6" ] && [ -f "$RPATH/libgcc_s.so.1" ]; then
-        ok ALPINE_LIBS_READY
-        return
-    fi
+    local have_all=0 force=0 want stamp work idx ver_musl ver_gcc ver_cxx
+    [ -x "$INTERP" ] && [ -f "$RPATH/libstdc++.so.6" ] && [ -f "$RPATH/libgcc_s.so.1" ] && have_all=1
+    case "${OPENCODE_REFRESH_MUSL:-}" in 1|true|yes|on) force=1 ;; esac
+    stamp="$(cat "$MUSL_STAMP" 2>/dev/null || true)"
 
-    local work idx
     work=$(mktemp -d "$TMP_BASE/musl.XXXXXX")
     idx="$work/APKINDEX.tar.gz"
-    alpine_select_mirror "$idx"
+    if ! alpine_select_mirror "$idx"; then
+        if [ "$have_all" = 1 ]; then
+            # 索引取不到 (离线/镜像抖动) 但运行库已就绪: 保留现状, 不因为核对版本而中断更新
+            warn ALPINE_NO_INDEX_KEEP
+            rm -rf "$work"
+            return 0
+        fi
+        fail ALPINE_NO_INDEX
+    fi
+    ver_musl="$(alpine_version "$idx" musl)" || true
+    ver_gcc="$(alpine_version "$idx" libgcc)" || true
+    ver_cxx="$(alpine_version "$idx" 'libstdc++')" || true
+    if [ -z "$ver_musl" ] || [ -z "$ver_gcc" ] || [ -z "$ver_cxx" ]; then
+        if [ "$have_all" = 1 ]; then
+            warn ALPINE_NO_INDEX_KEEP
+            rm -rf "$work"
+            return 0
+        fi
+        fail ALPINE_PARSE_FAIL_SHORT musl
+    fi
+    want="musl=$ver_musl libgcc=$ver_gcc libstdc++=$ver_cxx"
+
+    if [ "$have_all" = 1 ] && [ "$force" != 1 ] && [ "$stamp" = "$want" ]; then
+        ok ALPINE_LIBS_READY
+        rm -rf "$work"
+        return 0
+    fi
+    if [ "$have_all" = 1 ]; then
+        info ALPINE_LIBS_REFRESH "${stamp:-unknown}" "$want"
+    fi
 
     info ALPINE_FETCH_MUSL
     alpine_fetch_apk "$idx" musl "$work/musl.apk"
     (cd "$work" && tar xzf musl.apk) || fail ALPINE_MUSL_UNPACK_FAIL
     [ -f "$work/lib/ld-musl-aarch64.so.1" ] || fail ALPINE_MUSL_CONTENT_BAD
-    cp "$work/lib/ld-musl-aarch64.so.1" "$PREFIX/lib/"
-    chmod +x "$PREFIX/lib/ld-musl-aarch64.so.1"
-    ok ALPINE_MUSL_INSTALLED
 
     info ALPINE_FETCH_CPP
-    mkdir -p "$RPATH"
     alpine_fetch_apk "$idx" libgcc "$work/libgcc.apk"
     alpine_fetch_apk "$idx" "libstdc++" "$work/libstdcxx.apk"
     (cd "$work" && tar xzf libgcc.apk && tar xzf libstdcxx.apk) || fail ALPINE_CPP_UNPACK_FAIL
-    cp "$work/usr/lib/libgcc_s.so.1" "$RPATH/"
+    [ -f "$work/usr/lib/libgcc_s.so.1" ] || fail ALPINE_CPP_CONTENT_BAD
     # Alpine 的 libstdc++ 版本号会变 (6.0.32 / 6.0.34 …), 不能硬编码:
     # 取目录里匹配 libstdc++.so.6.* 的真实文件, 再按惯用名 libstdc++.so.6 安装一份
     local so_real=""
     for so_real in "$work/usr/lib/libstdc++.so.6".*; do :; done
     [ -f "$so_real" ] || so_real="$work/usr/lib/libstdc++.so.6"
     [ -f "$so_real" ] || fail ALPINE_CPP_CONTENT_BAD
-    cp "$so_real" "$RPATH/libstdc++.so.6"
-    cp "$so_real" "$RPATH/$(basename "$so_real")"
+
+    # 自动刷新前的兼容性预检: 用临时目录里的新库 (现有 loader) 跑一遍现有二进制,
+    # 跑不起来就保留现有运行库; 显式 OPENCODE_REFRESH_MUSL=1 时不做预检, 由用户自己负责。
+    if [ "$have_all" = 1 ] && [ "$force" != 1 ] && [ -x "$REAL_BIN" ]; then
+        if ! env -u LD_PRELOAD "LD_LIBRARY_PATH=$work/usr/lib:$RPATH" \
+                "SSL_CERT_FILE=${SSL_CERT_FILE:-$CERT_FILE}" \
+                "$REAL_BIN" --version >/dev/null 2>&1; then
+            warn ALPINE_LIBS_REFRESH_SKIP
+            rm -rf "$work"
+            return 0
+        fi
+    fi
+
+    mkdir -p "$PREFIX/lib" "$RPATH"
+    cp "$work/lib/ld-musl-aarch64.so.1" "$PREFIX/lib/" || fail ALPINE_MUSL_CONTENT_BAD
+    chmod +x "$PREFIX/lib/ld-musl-aarch64.so.1"
+    ok ALPINE_MUSL_INSTALLED
+
+    cp "$work/usr/lib/libgcc_s.so.1" "$RPATH/" || fail ALPINE_CPP_CONTENT_BAD
+    cp "$so_real" "$RPATH/libstdc++.so.6" || fail ALPINE_CPP_CONTENT_BAD
+    cp "$so_real" "$RPATH/$(basename "$so_real")" || fail ALPINE_CPP_CONTENT_BAD
     chmod +x "$RPATH/libstdc++.so.6" "$RPATH/$(basename "$so_real")" "$RPATH/libgcc_s.so.1"
+    mkdir -p "$(dirname "$MUSL_STAMP")" 2>/dev/null || true
+    printf '%s\n' "$want" >"$MUSL_STAMP" 2>/dev/null || true
     rm -rf "$work"
     ok ALPINE_CPP_INSTALLED "$RPATH"
 }
@@ -1676,13 +1801,8 @@ link_prefix_bin() {
     fi
 }
 
-# ---------- 启动 wrapper ----------
-write_wrapper() {
-    mkdir -p "$HOME_DIR/.local/bin" "$OPENCODE_DIR"
-    write_locale_catalogs || warn LOCALE_WRITE_FAIL "$OPENCODE_DIR/locales"
-    # 记录安装脚本版本, wrapper 用它和远程 VERSION 比对
-    printf '%s\n' "$SCRIPT_VERSION" > "$OPENCODE_DIR/.installer-version"
-    cat > "$WRAPPER_PATH" << 'WRAPPER_EOF'
+# >>> WRAPPER BEGIN (generated by tools/build-wrapper.sh; do not edit) >>>
+WRAPPER_BODY=$(cat <<'WRAPPER_EOF'
 #!/data/data/com.termux/files/usr/bin/bash
 # ============================================================
 # opencode wrapper for Termux (OpenCode V2)
@@ -1770,6 +1890,35 @@ source_profile_for_lang() {
         *) printf 'official' ;;
     esac
 }
+# 来源 profile 与界面语言解耦: 语言只决定文案, 下载来源可以单独指定。
+# 优先级: 显式参数 (--profile) > OPENCODE_SOURCE_PROFILE > 配置文件 (profile=) > 语言映射。
+normalize_profile() {
+    case "${1:-}" in
+        official|global|en|en-*|en_*|EN|EN-*|EN_*) printf 'official' ;;
+        china|cn|zh|zh-*|zh_*|ZH|ZH-*|ZH_*) printf 'china' ;;
+        *) return 1 ;;
+    esac
+}
+config_read_profile() {
+    local f="$CONFIG_FILE" v=""
+    [ -f "$f" ] || return 1
+    v="$(sed -n 's/^[[:space:]]*profile[[:space:]]*=[[:space:]]*//p' "$f" 2>/dev/null | tail -n1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+    [ -n "$v" ] || return 1
+    normalize_profile "$v"
+}
+# shellcheck disable=SC2120  # $1 可选: 多数调用点不传参 (按 环境变量/配置/语言 解析)
+resolve_source_profile() {
+    local explicit="${1:-}" v=""
+    if [ -n "$explicit" ]; then
+        if v="$(normalize_profile "$explicit")"; then printf '%s' "$v"; return 0; fi
+        return 1
+    fi
+    if [ -n "${OPENCODE_SOURCE_PROFILE:-}" ]; then
+        if v="$(normalize_profile "$OPENCODE_SOURCE_PROFILE")"; then printf '%s' "$v"; return 0; fi
+    fi
+    if v="$(config_read_profile)"; then printf '%s' "$v"; return 0; fi
+    source_profile_for_lang "$LANG_CODE"
+}
 msg() {
     local key="$1"; shift
     if [ -n "${LC[$key]+x}" ]; then
@@ -1780,7 +1929,7 @@ msg() {
     fi
 }
 LANG_CODE="$(resolve_lang)"
-SOURCE_PROFILE="$(source_profile_for_lang "$LANG_CODE")"
+SOURCE_PROFILE="$(resolve_source_profile)"
 W_LOCALE_FILE="$BIN_DIR/locales/$LANG_CODE.sh"
 [ -f "$W_LOCALE_FILE" ] || W_LOCALE_FILE="$BIN_DIR/locales/en.sh"
 if [ -f "$W_LOCALE_FILE" ]; then
@@ -2767,17 +2916,39 @@ case "${1:-}" in
         ;;
 esac
 WRAPPER_EOF
-    chmod +x "$WRAPPER_PATH"
-
-    # 共享服务入口: 强制 OPENCODE_STANDALONE=0, 不注入 --standalone。
-    # 用法: opencode-shared serve --service & 之后 TUI / opencode-shared run 连它。
-    local shared_path="$HOME_DIR/.local/bin/opencode-shared"
-    cat > "$shared_path" << 'SHARED_EOF'
+)
+SHARED_BODY=$(cat <<'SHARED_EOF'
 #!/data/data/com.termux/files/usr/bin/bash
 # opencode-shared — 强制共享服务模式 (不注入 --standalone)
 export OPENCODE_STANDALONE=0
 exec "$(dirname "$0")/opencode" "$@"
 SHARED_EOF
+)
+# <<< WRAPPER END <<<
+
+# ---------- 启动 wrapper ----------
+write_wrapper() {
+    mkdir -p "$HOME_DIR/.local/bin" "$OPENCODE_DIR"
+    write_locale_catalogs || warn LOCALE_WRITE_FAIL "$OPENCODE_DIR/locales"
+    # 记录安装脚本版本, wrapper 用它和远程 VERSION 比对
+    printf '%s\n' "$SCRIPT_VERSION" > "$OPENCODE_DIR/.installer-version"
+    # wrapper 正文由 tools/build-wrapper.sh 嵌入 (WRAPPER_BODY, 与 wrapper/opencode.sh 同步)。
+    # 模板里的 shebang / PREFIX 默认值按标准 Termux 前缀写死; 非标准 $PREFIX (Termux fork)
+    # 时按实际前缀替换, 否则生成的 wrapper 会指向不存在的解释器。
+    local wrapper_body="$WRAPPER_BODY" shared_body="$SHARED_BODY"
+    if [ "$PREFIX" != "$STD_PREFIX" ]; then
+        # bash 5.2 的 patsub_replacement 会把替换串里的 & 当成匹配到的内容, 关掉以免 $PREFIX 含 & 时出错
+        shopt -u patsub_replacement 2>/dev/null || true
+        wrapper_body="${wrapper_body//"$STD_PREFIX"/"$PREFIX"}"
+        shared_body="${shared_body//"$STD_PREFIX"/"$PREFIX"}"
+    fi
+    printf '%s\n' "$wrapper_body" > "$WRAPPER_PATH"
+    chmod +x "$WRAPPER_PATH"
+
+    # 共享服务入口: 强制 OPENCODE_STANDALONE=0, 不注入 --standalone。
+    # 用法: opencode-shared serve --service & 之后 TUI / opencode-shared run 连它。
+    local shared_path="$HOME_DIR/.local/bin/opencode-shared"
+    printf '%s\n' "$shared_body" > "$shared_path"
     chmod +x "$shared_path"
 
     ensure_path_rc
@@ -2969,7 +3140,7 @@ prompt_language() {
 
 main() {
     NONINTERACTIVE=0
-    local ACTION="install" LANG_FLAG="" chosen="" should_save=0
+    local ACTION="install" LANG_FLAG="" PROFILE_FLAG="" chosen="" should_save=0
     # 先按当前配置/环境加载语言包, 保证参数错误等提示也本地化
     load_locale "$(resolve_lang)"
     while [ $# -gt 0 ]; do
@@ -2981,7 +3152,14 @@ main() {
                 [ $# -gt 0 ] || { printf '%s\n' "$(msg LANG_UNSUPPORTED "--lang requires a value")" >&2; exit 1; }
                 LANG_FLAG="$1"; shift ;;
             --lang=*) LANG_FLAG="${1#--lang=}"; shift ;;
-            *) shift ;;
+            --profile)
+                shift
+                [ $# -gt 0 ] || { printf '%s\n' "$(msg PROFILE_UNSUPPORTED "--profile requires a value")" >&2; exit 1; }
+                PROFILE_FLAG="$1"; shift ;;
+            --profile=*) PROFILE_FLAG="${1#--profile=}"; shift ;;
+            --help|-h) ACTION="help"; shift ;;
+            --version|-V) ACTION="version"; shift ;;
+            *) printf '%s\n' "$(msg UNKNOWN_ARG "$1")" >&2; exit 1 ;;
         esac
     done
 
@@ -3001,13 +3179,31 @@ main() {
         chosen="$(resolve_lang)"
     fi
     load_locale "$chosen"
-    apply_source_profile
-    if [ "$should_save" = "1" ]; then
+    apply_source_profile "$PROFILE_FLAG"
+    # --help / --version 是只读操作: 不写配置
+    if [ "$should_save" = "1" ] && [ "$ACTION" != "help" ] && [ "$ACTION" != "version" ]; then
         if config_write_lang "$LANG_CODE"; then
             info LANG_SET "$LANG_CODE"
         else
             warn CONFIG_WRITE_FAIL "$CONFIG_FILE"
         fi
+    fi
+    # 显式 --profile 写入配置, 之后 opencode 更新 (wrapper) 沿用同一个来源 profile
+    if [ -n "$PROFILE_FLAG" ] && [ "$ACTION" != "help" ] && [ "$ACTION" != "version" ]; then
+        if config_write_profile "$SOURCE_PROFILE"; then
+            info PROFILE_SET "$SOURCE_PROFILE"
+        else
+            warn CONFIG_WRITE_FAIL "$CONFIG_FILE"
+        fi
+    fi
+
+    if [ "$ACTION" = "help" ]; then
+        printf '%s\n' "$(msg HELP_BODY)"
+        return 0
+    fi
+    if [ "$ACTION" = "version" ]; then
+        printf '%s\n' "$(msg VERSION_LINE "$SCRIPT_VERSION")"
+        return 0
     fi
 
     if [ "$ACTION" = "uninstall" ]; then
@@ -3016,6 +3212,7 @@ main() {
     fi
 
     info BANNER "$SCRIPT_VERSION"
+    info PROFILE_ACTIVE "$SOURCE_PROFILE"
     check_environment
     # 先把之前卡住的包补配置完 (见 DPKG_KEEP 的说明), 否则下面的 pkg install / upgrade 都会再卡住
     repair_dpkg

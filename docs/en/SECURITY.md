@@ -99,7 +99,7 @@ OPENCODE_AUTO_UPDATE_INSTALLER=1 opencode
 |---|---|---|
 | npm tarball | Registry `dist.integrity` (SHA-512) | Tampered registry metadata itself |
 | GitHub / opencode.ai tar.gz | SHA-256 from opencode.ai API, cross-source; falls back to GitHub asset digest or `SHA256SUMS` | opencode.ai API and a mirror modified together (signing required) |
-| Alpine `.apk` | Two copies compared across mirrors | All mirrors serving the same tampered content |
+| Alpine `.apk` | Copies compared across mirrors whenever more than one is reachable (`official` profile has a single mirror; `china` has several); a single copy is accepted | All mirrors serving the same tampered content |
 | Installer / dns53 | Chinese profile: gh-proxy, jsDelivr, raw cross-check; English profile: official GitHub raw single source (no cross-check) | All copies modified together, or content modified with a raised version; the English profile trusts the official GitHub source |
 | One-line install command | None | Cannot verify the very first execution |
 

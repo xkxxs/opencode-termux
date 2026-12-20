@@ -41,7 +41,9 @@ After installation, `opencode` is immediately available in the current session.
 
 Requirements: **Termux + aarch64 (ARM64)**. No root, no proot.
 Default disk usage is about **530MB** (current version + one rollback copy, ~265MB each);
-disabling rollback backups reduces it to about 265MB. See [Disk usage](#disk-usage).
+disabling rollback backups reduces it to about 265MB. An update needs about 900MB momentarily
+(the download plus the freshly extracted binary sit next to the current version and the rollback copy).
+See [Disk usage](#disk-usage).
 
 <details>
 <summary>In mainland China / can't reach GitHub? Use the China mirrors (中文 profile)</summary>
@@ -237,7 +239,7 @@ app cannot listen, so DNS lookups hang until timeout (often ~5s per API call). S
 
 1. `dns-bootstrap` probes working public DNS servers for the current network and writes `$PREFIX/etc/resolv.conf`;
 2. A private copy of the musl loader rewrites the compiled-in `/etc/resolv.conf` path in place to `/sdcard/.oc-resolv`;
-3. The wrapper syncs DNS config on every launch and re-probes every 5 minutes.
+3. The wrapper syncs DNS config on every launch: if `$PREFIX/etc/resolv.conf` was written more than 5 minutes ago, `dns-bootstrap` re-probes the upstream DNS before the binary starts. A running session is not re-probed — restart `opencode` after switching networks.
 
 Shared storage permission is mandatory: denying it stops installation; revoking it later makes `opencode` exit with an error.
 
@@ -257,9 +259,10 @@ bash ~/.local/share/dns53/install.sh --status     # dns53 status
 | `ld-musl-aarch64.so.1` | Private musl loader (~707KB) |
 | `locales/` | Language catalogs for wrapper messages (`en.sh`, `zh-CN.sh`) |
 
-Default total is about 530MB. Unpatched originals are not kept: patching only changes the
-interpreter and is idempotent; if broken, the package is downloaded again
-(`opencode update --force`).
+Default total is about 530MB; during an update the peak is about 900MB (the ~130MB download and the freshly
+extracted ~265MB binary are held next to the current version and the rollback copy, then deleted).
+Unpatched originals are not kept: patching only changes the interpreter and is idempotent; if broken,
+the package is downloaded again (`opencode update --force`).
 
 If you do not need rollback, disable the previous-version backup to save ~265MB and update I/O.
 Interactive installs ask once whether to keep a rollback backup; the answer is stored in
@@ -341,20 +344,23 @@ update/rollback flow are in [Architecture](docs/en/ARCHITECTURE.md).
 
 ## Development and testing
 
-Repository layout: `install.sh` is the installer with embedded generated wrapper (`opencode`) and
-`opencode-shared`; `locales/en.sh` and `locales/zh-CN.sh` are locale catalogs embedded into
-`install.sh` by `tools/build-locales.sh`; `dns53/` is the standalone DNS component; `tests/` holds
-tests; English docs live in `docs/en/`, Chinese docs in `docs/zh-CN/`.
+Repository layout: `install.sh` is the installer (its locale and wrapper blocks are generated, see below);
+`wrapper/opencode.sh` and `wrapper/opencode-shared.sh` are the wrapper sources, embedded into
+`install.sh` by `tools/build-wrapper.sh`; `locales/en.sh` and `locales/zh-CN.sh` are locale catalogs
+embedded into `install.sh` by `tools/build-locales.sh`; `dns53/` is the standalone DNS component;
+`tests/` holds tests; English docs live in `docs/en/`, Chinese docs in `docs/zh-CN/`.
 
 ```bash
-bash tools/build-locales.sh --check  # locale sync + placeholder consistency
-bash tests/lint.sh                   # syntax + ShellCheck (skips shellcheck if absent: pkg install shellcheck)
-bash tests/unit.sh                   # unit tests in temp dirs; needs network (npm / Alpine metadata)
-bash tests/integration.sh            # full install on a real device — modifies that device's real install
+bash tools/build-locales.sh --check   # locale sync + placeholder consistency
+bash tools/build-wrapper.sh --check   # wrapper sources vs embedded block
+bash tests/lint.sh                    # syntax + ShellCheck (skips shellcheck if absent: pkg install shellcheck)
+bash tests/unit.sh                    # unit tests in temp dirs; needs network (npm / Alpine metadata)
+bash tests/integration.sh             # full install on a real device — modifies that device's real install
 ```
 
-CI runs the locale check, lint, and unit tests on every push/PR. After changing `locales/*.sh`,
-run `bash tools/build-locales.sh` to re-embed catalogs into `install.sh`.
+CI runs both sync checks, lint, and unit tests on every push/PR. After changing `locales/*.sh`,
+run `bash tools/build-locales.sh`; after changing `wrapper/*.sh`, run `bash tools/build-wrapper.sh`
+to re-embed them into `install.sh`. Never edit the generated blocks in `install.sh` by hand.
 
 Integration test environment variables:
 

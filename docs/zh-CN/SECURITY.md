@@ -94,7 +94,7 @@ OPENCODE_AUTO_UPDATE_INSTALLER=1 opencode
 |---|---|---|
 | npm tarball | registry 的 `dist.integrity`（SHA-512） | registry 元数据本身被篡改 |
 | GitHub / opencode.ai tar.gz | opencode.ai API 的 SHA-256，跨源校验；退回 GitHub asset digest 或 `SHA256SUMS` | opencode.ai API 与镜像同时被改（需签名才能防） |
-| Alpine `.apk` | 多镜像取两份比对 | 所有镜像一致被改 |
+| Alpine `.apk` | 能取到多份时跨镜像比对（`official` profile 只有一个镜像，`china` 有多个）；只取到一份时直接采用 | 所有镜像一致被改 |
 | 安装脚本 / dns53 | 中文 profile: gh-proxy、jsDelivr、raw 交叉比对；英文 profile: 官方 GitHub raw 单源（无交叉比对） | 所有副本一致被改，或改内容同时抬版本；英文 profile 依赖 GitHub 官方源 |
 | 一行安装命令 | 无 | 首次执行无法校验 |
 

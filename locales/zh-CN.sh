@@ -128,14 +128,8 @@ LC=(
   [CONFIG_WRITE_FAIL]='写入配置 %s 失败, 语言仅在本次生效'
   [NONINTERACTIVE_SKIP]='非交互模式: 跳过 pkg upgrade / 镜像切换 / 存储权限弹窗'
   [STORAGE_REQUIRED_FAIL]='未授权存储权限: 请先执行 termux-setup-storage 并允许 Termux 访问存储, 然后重跑安装'
-  [GUIDE_TITLE]='安装完成! 下一步: 配置模型'
-  [GUIDE_BODY]='  OpenCode 支持 Anthropic 兼容端点 (DeepSeek 提供):
-    export ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic
-    export ANTHROPIC_AUTH_TOKEN=sk-你的APIKey
-    export ANTHROPIC_MODEL=deepseek-v4-flash
-    (持久化: 追加到 ~/.bashrc)
-
-  常用命令:
+  [GUIDE_TITLE]='安装完成!'
+  [GUIDE_BODY]='  常用命令:
     opencode                  启动
     opencode update           更新到最新版
     opencode update --force   已最新也强制重装

@@ -1,6 +1,8 @@
 # opencode-termux
 
-**Run official OpenCode on Android — one command, native Termux, no root, no proot.**
+**Run official OpenCode natively on Android with Termux — one-command install, China mirror switching, DNS repair, no root, no proot, auto update and rollback.**
+
+**在 Android 上通过 Termux 原生运行官方 OpenCode：一键安装、国内镜像自动切换、DNS 探测修复、无 root / 无 proot、自动更新与回滚。**
 
 [![release](https://img.shields.io/github/v/release/xkxxs/opencode-termux?label=release&color=blue)](https://github.com/xkxxs/opencode-termux/releases)
 [![license](https://img.shields.io/badge/license-MIT-3fb950)](LICENSE)
@@ -259,17 +261,6 @@ OPENCODE_KEEP_LAST_GOOD=0 opencode update
 ```
 
 When disabled, `opencode --rollback` is unavailable; smoke checks still run, but failures have no automatic rollback copy.
-
-## Model configuration (DeepSeek etc.)
-
-OpenCode supports Anthropic-compatible endpoints:
-
-```bash
-export ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic
-export ANTHROPIC_AUTH_TOKEN=sk-yourAPIKey
-export ANTHROPIC_MODEL=deepseek-v4-flash
-# Persist by appending to ~/.bashrc
-```
 
 ## Keep-alive recommendations
 

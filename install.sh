@@ -165,14 +165,8 @@ LC=(
   [CONFIG_WRITE_FAIL]='Could not write config %s; language applies to this run only'
   [NONINTERACTIVE_SKIP]='Non-interactive mode: skipping pkg upgrade / mirror switching / storage dialog'
   [STORAGE_REQUIRED_FAIL]='Storage permission not granted: run termux-setup-storage, allow Termux storage access, then rerun'
-  [GUIDE_TITLE]='Installation complete! Next: configure a model'
-  [GUIDE_BODY]='  OpenCode supports Anthropic-compatible endpoints (e.g. DeepSeek):
-    export ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic
-    export ANTHROPIC_AUTH_TOKEN=sk-yourAPIKey
-    export ANTHROPIC_MODEL=deepseek-v4-flash
-    (persist by appending to ~/.bashrc)
-
-  Common commands:
+  [GUIDE_TITLE]='Installation complete!'
+  [GUIDE_BODY]='  Common commands:
     opencode                  start
     opencode update           update to latest
     opencode update --force   reinstall even if already latest
@@ -371,14 +365,8 @@ LC=(
   [CONFIG_WRITE_FAIL]='写入配置 %s 失败, 语言仅在本次生效'
   [NONINTERACTIVE_SKIP]='非交互模式: 跳过 pkg upgrade / 镜像切换 / 存储权限弹窗'
   [STORAGE_REQUIRED_FAIL]='未授权存储权限: 请先执行 termux-setup-storage 并允许 Termux 访问存储, 然后重跑安装'
-  [GUIDE_TITLE]='安装完成! 下一步: 配置模型'
-  [GUIDE_BODY]='  OpenCode 支持 Anthropic 兼容端点 (DeepSeek 提供):
-    export ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic
-    export ANTHROPIC_AUTH_TOKEN=sk-你的APIKey
-    export ANTHROPIC_MODEL=deepseek-v4-flash
-    (持久化: 追加到 ~/.bashrc)
-
-  常用命令:
+  [GUIDE_TITLE]='安装完成!'
+  [GUIDE_BODY]='  常用命令:
     opencode                  启动
     opencode update           更新到最新版
     opencode update --force   已最新也强制重装
@@ -453,7 +441,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"

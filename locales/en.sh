@@ -128,14 +128,8 @@ LC=(
   [CONFIG_WRITE_FAIL]='Could not write config %s; language applies to this run only'
   [NONINTERACTIVE_SKIP]='Non-interactive mode: skipping pkg upgrade / mirror switching / storage dialog'
   [STORAGE_REQUIRED_FAIL]='Storage permission not granted: run termux-setup-storage, allow Termux storage access, then rerun'
-  [GUIDE_TITLE]='Installation complete! Next: configure a model'
-  [GUIDE_BODY]='  OpenCode supports Anthropic-compatible endpoints (e.g. DeepSeek):
-    export ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic
-    export ANTHROPIC_AUTH_TOKEN=sk-yourAPIKey
-    export ANTHROPIC_MODEL=deepseek-v4-flash
-    (persist by appending to ~/.bashrc)
-
-  Common commands:
+  [GUIDE_TITLE]='Installation complete!'
+  [GUIDE_BODY]='  Common commands:
     opencode                  start
     opencode update           update to latest
     opencode update --force   reinstall even if already latest

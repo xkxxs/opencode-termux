@@ -23,7 +23,7 @@ Termux (Android ARM64) 一键安装**官方** OpenCode CLI **V2**，纯脚本方
 bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/opencode-termux/main/install.sh)
 ```
 
-运行后第一步选择界面语言：输入 `2` 选中文（也可在命令后加 `--lang zh-CN` 直接指定并写入持久配置；直接回车沿用已保存语言，首次默认 English）。
+运行后第一步选择界面语言：输入 `2` 选中文（也可在命令后加 `--lang zh-CN` 直接指定并写入持久配置；直接回车沿用已保存语言，首次默认 English）。交互安装还会询问是否保留回滚备份，以及（中文界面）是否自动切换 Termux 软件镜像源：默认 `Y` 自动测速换源，选 `n` 则保持当前镜像源配置并继续升级软件包；English 界面按设计跳过镜像切换。
 
 装完当前会话就能直接用：
 
@@ -112,7 +112,7 @@ wrapper 启动时同样读取该配置，并从 `~/.local/opencode/locales/` 加
 |---|---|---|
 | 安装脚本 / dns53 / self-update | 仅 GitHub raw 官方源 | gh-proxy / jsDelivr / raw 多镜像交叉比对 |
 | OpenCode 包 | npm 主源（仅 registry.npmjs.org）→ opencode.ai → GitHub Releases 直连 | npm 跟随本机 registry（可走 npmmirror）→ opencode.ai → gh-proxy → GitHub Releases 直连 |
-| Termux 软件源 | 不切换镜像（保持当前/官方配置），交互安装跳过 `fix_mirror` | 自动测速并实测 `.deb` 可下载后换源 |
+| Termux 软件源 | 不切换镜像（保持当前/官方配置），交互安装跳过 `fix_mirror` | 交互确认（默认 `Y`）：自动测速并实测 `.deb` 可下载后换源；选 `n` 保持当前源 |
 | Alpine 运行库 | 仅 `dl-cdn.alpinelinux.org` | 清华 / 阿里云 / 中科大 / 官方多镜像 |
 | DNS 探测（dns53） | 公共 DNS `1.1.1.1` / `8.8.8.8` / `9.9.9.9` 等，探测 `example.com` / `www.wikipedia.org` | `223.5.5.5` / `119.29.29.29` 等，探测 `www.qq.com` / `www.taobao.com` |
 

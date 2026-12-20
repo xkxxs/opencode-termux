@@ -34,6 +34,9 @@ Select language / 选择语言: [1] English  [2] 中文 [Enter=en]:
 
 Press Enter to use the saved language or English. The choice is written to
 `~/.config/opencode-termux/config` (respects `XDG_CONFIG_HOME`; format `lang=en` or `lang=zh-CN`).
+Interactive installs also ask whether to keep a rollback backup, and in the Chinese profile ask
+whether to switch Termux package mirrors automatically (default Yes; choose No to keep your
+current apt sources). The English profile skips mirror switching.
 After installation, `opencode` is immediately available in the current session.
 
 Requirements: **Termux + aarch64 (ARM64)**. No root, no proot.
@@ -90,7 +93,7 @@ Language priority:
 |---|---|---|
 | Installer script / dns53 / self-update | GitHub raw official URLs only | gh-proxy / jsDelivr / raw parallel mirrors + cross-check |
 | OpenCode package | npm only from `registry.npmjs.org` → `opencode.ai` → GitHub Releases direct | npm follows local registry config (e.g. npmmirror) → `opencode.ai` → gh-proxy → GitHub Releases direct |
-| Termux apt sources | Mirror switching skipped (keeps current/official config) | Freshness/speed probe + real `.deb` download test, then switch |
+| Termux apt sources | Mirror switching skipped (keeps current/official config) | Interactive prompt (default Yes): freshness/speed probe + real `.deb` download test, then switch; choose No to keep current apt sources |
 | Alpine musl runtime | `dl-cdn.alpinelinux.org` only | TUNA / Aliyun / USTC / official multiple mirrors |
 | DNS probing (dns53 / check_dns) | `1.1.1.1` / `8.8.8.8` / `9.9.9.9` etc.; probes `example.com` / `www.wikipedia.org` | `223.5.5.5` / `119.29.29.29` / `114.114.114.114` etc.; probes `www.qq.com` / `www.taobao.com` |
 

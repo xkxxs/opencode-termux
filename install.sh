@@ -54,6 +54,8 @@ LC=(
   [ENV_OK]='Environment check passed (Termux aarch64)'
   [MIRROR_APT_MISSING]='apt sources file not found, skipping mirror selection'
   [MIRROR_OFFICIAL_ONLY]='Official-only source profile; skipping apt mirror switching'
+  [MIRROR_PROMPT]='Switch Termux package mirror source automatically? [Y/n]: '
+  [MIRROR_DECLINED]='Keeping current Termux package mirror source'
   [MIRROR_SKIP_HTTP]='Skipping %s (Release HTTP %s)'
   [MIRROR_SKIP_NODATE]='Skipping %s (Release has no Date field, likely a fake HTML source)'
   [MIRROR_SKIP_OLD]='Skipping %s (synced %d days ago, too old)'
@@ -254,6 +256,8 @@ LC=(
   [ENV_OK]='环境检查通过 (Termux aarch64)'
   [MIRROR_APT_MISSING]='未找到 apt 源文件, 跳过镜像适配'
   [MIRROR_OFFICIAL_ONLY]='仅官方源模式，跳过镜像切换'
+  [MIRROR_PROMPT]='是否自动切换 Termux 软件镜像源? [Y/n]: '
+  [MIRROR_DECLINED]='保持当前 Termux 镜像源配置'
   [MIRROR_SKIP_HTTP]='跳过 %s (Release HTTP %s)'
   [MIRROR_SKIP_NODATE]='跳过 %s (Release 里没有 Date 字段 —— 多半是个返回网页的假源)'
   [MIRROR_SKIP_OLD]='跳过 %s (同步于 %d 天前, 太陈旧)'
@@ -441,7 +445,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.20.4"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
@@ -2758,6 +2762,26 @@ ensure_storage_permission() {
     return 1
 }
 
+# 交互安装时询问是否自动切换 Termux 软件镜像源 (apt sources)。
+# 仅 China profile 会提问; English profile 按设计仅官方源, 直接跳过并给出提示。
+# 默认 Y 保持原行为; 选 n 则保留当前镜像源, 后续 pkg upgrade / 安装仍照常进行。
+ask_switch_mirror() {
+    local ans=""
+    if [ "${SOURCE_PROFILE:-official}" = "official" ]; then
+        info MIRROR_OFFICIAL_ONLY
+        return 1
+    fi
+    printf '%s' "$(msg MIRROR_PROMPT)"
+    { read -r ans </dev/tty; } 2>/dev/null || ans=""
+    case "$ans" in
+        [nN]*|否*|不*)
+            info MIRROR_DECLINED
+            return 1
+            ;;
+        *) return 0 ;;
+    esac
+}
+
 # 交互安装时问一次是否保留回滚备份, 结果写入 $KEEP_FILE (不动 shell rc)。
 # 环境变量 OPENCODE_KEEP_LAST_GOOD 已显式指定时不提问, 且始终优先于文件。
 # 默认值跟随上次选择, 第一次安装默认保留。
@@ -2867,9 +2891,11 @@ main() {
         ensure_storage_permission 0 && STORAGE_OK=1 || true
     else
         ensure_storage_permission && STORAGE_OK=1 || true
-        # 先把这一个选择问掉, 再跑耗时的换源/升级
+        # 先把交互选择问掉, 再跑耗时的换源/升级
         if [ "$STORAGE_OK" = "1" ]; then ask_keep_last_good; fi
-        fix_mirror
+        if ask_switch_mirror; then
+            fix_mirror
+        fi
         upgrade_packages
     fi
     # 存储权限是硬性前提: DNS 配置只能放在 /sdcard/.oc-resolv

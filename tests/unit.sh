@@ -477,6 +477,19 @@ else
     ok "交互语言提示 (无 script 命令, 跳过 pty 测试)"
 fi
 
+# 是否切换 Termux 软件镜像源: English profile 直接跳过; 中文 profile 默认 Y, 选 n 跳过
+out="$( (load_locale en; apply_source_profile; ask_switch_mirror) 2>&1 )" && bado=0 || bado=1
+[ "$bado" = 1 ] && grep -q 'Official-only source profile' <<<"$out" \
+    && ok "ask_switch_mirror: English profile 跳过并提示仅官方源" || bad "ask_switch_mirror official: $out"
+if command -v script >/dev/null 2>&1; then
+    prompt_out="$({ sleep 1; printf 'n\n\n'; sleep 2; } | TEST_ROOT="$ROOT" script -qec 'source "$TEST_ROOT/install.sh" >/dev/null 2>&1; load_locale zh-CN; apply_source_profile; ask_switch_mirror && echo M1=yes || echo M1=no; ask_switch_mirror && echo M2=yes || echo M2=no' /dev/null 2>/dev/null | tr -d '\r')"
+    grep -q 'M1=no' <<<"$prompt_out" && grep -q 'M2=yes' <<<"$prompt_out" \
+        && grep -q '是否自动切换 Termux 软件镜像源' <<<"$prompt_out" \
+        && ok "ask_switch_mirror: 中文 profile 提示可见, n 跳过 / 回车默认切换" || bad "ask_switch_mirror 中文: $prompt_out"
+else
+    ok "ask_switch_mirror (无 script 命令, 跳过 pty 测试)"
+fi
+
 load_locale en; apply_source_profile
 [ "$SOURCE_PROFILE" = official ] && [ "${#DNS53_RAW_BASES[@]}" = 1 ] && [[ "${DNS53_RAW_BASES[0]}" == https://raw.githubusercontent.com/* ]] \
     && [ "${#ALPINE_MIRRORS[@]}" = 1 ] && [[ "${ALPINE_MIRRORS[0]}" == https://dl-cdn.alpinelinux.org/* ]] \

@@ -313,14 +313,49 @@ trc "self-update 只有网页可取 → 1" 1 run_installer_from_remote
 
 # ---------- last-good 备份与回滚: 只有二进制与版本号 ----------
 # (上面的沙箱文件: opencode=BIN-old, .orig=ORIG-old, .version=1.0)
+# restore_last_good 会真的跑一次 --version 验证 last-good, 所以这里换成能执行的桩二进制
+mkbin() { printf '#!/bin/sh\n# %s\necho "%s"\n' "$2" "$2" >"$1"; chmod +x "$1"; }
+mkbin "$B/opencode" BIN-old
 backup_last_good proot   # 旧参数应被忽略
-[ "$(cat "$B/opencode.last-good")" = BIN-old ] && [ "$(cat "$B/.version.last-good")" = 1.0 ] \
+grep -qx '# BIN-old' "$B/opencode.last-good" && [ "$(cat "$B/.version.last-good")" = 1.0 ] \
     && [ ! -e "$B/opencode.orig.last-good" ] \
     && ok "backup_last_good: 忽略旧参数, 不产生 .orig.last-good" || bad "backup_last_good 内容"
-printf 'BIN-new' >"$B/opencode"
+[ -z "$(ls "$B"/opencode.last-good.tmp.* 2>/dev/null)" ] \
+    && ok "backup_last_good: 原子换入, 不留临时文件" || bad "backup_last_good 留下临时文件"
+mkbin "$B/opencode" BIN-new
 t "restore_last_good 回滚成功" restore_last_good
-[ "$(cat "$B/opencode")" = BIN-old ] && [ "$(cat "$B/.version")" = 1.0 ] \
-    && ok "回滚后二进制与版本号都回到上一版" || bad "回滚内容: $(cat "$B/opencode") / $(cat "$B/.version")"
+grep -qx '# BIN-old' "$B/opencode" && [ "$(cat "$B/.version")" = 1.0 ] \
+    && ok "回滚后二进制与版本号都回到上一版" || bad "回滚内容: $(head -2 "$B/opencode" | tr '\n' ' ') / $(cat "$B/.version")"
+[ -z "$(ls "$B"/opencode.rollback.tmp.* 2>/dev/null)" ] \
+    && ok "restore_last_good: 原子换入, 不留临时文件" || bad "restore_last_good 留下临时文件"
+
+# last-good 损坏 (跑不起来) → 拒绝回滚 (返回 2), 当前版本保持不动
+mkbin "$B/opencode" BIN-cur
+printf 'not a binary' >"$B/opencode.last-good"; chmod +x "$B/opencode.last-good"
+trc "last-good 跑不起来 → 2, 拒绝回滚" 2 restore_last_good
+grep -qx '# BIN-cur' "$B/opencode" \
+    && ok "last-good 损坏时当前版本未被覆盖" || bad "last-good 损坏却覆盖了当前版本"
+
+# ---------- 更新锁: 同一时刻只允许一个更新 ----------
+rm -rf "$BIN_DIR/.update.lock"
+acquire_update_lock && ok "更新锁: 空闲时可获取" || bad "更新锁: 空闲时获取失败"
+[ "$(cat "$BIN_DIR/.update.lock/pid" 2>/dev/null)" = "$$" ] \
+    && ok "更新锁: 记录持有者 pid" || bad "更新锁: 未记录 pid"
+( acquire_update_lock ) && bad "更新锁: 已被占用时不该再次获取" || ok "更新锁: 已被占用时拒绝"
+trc "with_update_lock 锁被占用 → 2 (不执行更新)" 2 with_update_lock do_update 9.9.9
+release_update_lock
+[ ! -e "$BIN_DIR/.update.lock" ] && ok "更新锁: 释放后目录消失" || bad "更新锁: 释放失败"
+# 持有者已死 (上次更新被杀) → 后来者接管, 锁不会永久卡住
+sleep 1 & dead_pid=$!; wait "$dead_pid" 2>/dev/null || true
+mkdir -p "$BIN_DIR/.update.lock"; printf '%s\n' "$dead_pid" >"$BIN_DIR/.update.lock/pid"
+acquire_update_lock && ok "更新锁: 陈旧锁被接管" || bad "更新锁: 陈旧锁未接管"
+release_update_lock
+# 持有者还活着 → 不接管
+sleep 5 & live_pid=$!
+mkdir -p "$BIN_DIR/.update.lock"; printf '%s\n' "$live_pid" >"$BIN_DIR/.update.lock/pid"
+( acquire_update_lock ) && bad "更新锁: 持有者存活时不该接管" || ok "更新锁: 持有者存活时不接管"
+kill "$live_pid" 2>/dev/null || true
+rm -rf "$BIN_DIR/.update.lock"
 
 # OPENCODE_KEEP_LAST_GOOD=0: 不写备份, 并清掉已有副本 (省 265MB / 写入开销)
 printf 'BIN-x' >"$B/opencode"; printf 'BIN-old' >"$B/opencode.last-good"
@@ -386,7 +421,12 @@ printf '#!/bin/sh\nexit 1\n' >"$SB/brokenbin/patchelf"; chmod +x "$SB/brokenbin/
 grep -qx -- 'upgrade' "$SB/pkgup.args" && ok "ensure_toolchain_works: 尝试 pkg upgrade" \
     || bad "ensure_toolchain_works 未调用 pkg upgrade"
 : >"$SB/pkgup.args"
-ensure_toolchain_works >/dev/null 2>&1 && ok "ensure_toolchain_works: 工具正常时通过" \
+# 用桩 patchelf + 子 shell: 本机没装 patchelf 时 ensure_toolchain_works 会走 fail() → exit,
+# 放在主 shell 里跑会把整个测试脚本带死 (只剩半截 ok, 连 1..N 计划行都没有)。
+mkdir -p "$SB/goodbin"
+printf '#!/bin/sh\necho "patchelf 0.19.3"\n' >"$SB/goodbin/patchelf"; chmod +x "$SB/goodbin/patchelf"
+( PATH="$SB/goodbin:$PATH"; ensure_toolchain_works ) >/dev/null 2>&1 \
+    && ok "ensure_toolchain_works: 工具正常时通过" \
     || bad "ensure_toolchain_works: 工具正常时被误判"
 [ -s "$SB/pkgup.args" ] && bad "工具正常时不该调用 pkg upgrade" || ok "工具正常时不触发 pkg upgrade"
 unset -f pkg
@@ -468,8 +508,14 @@ rm -f "$CONFIG_FILE"
 
 # 交互语言提示不能在 $(prompt_language) 中被吞掉 (提示走 stderr, stdout 只返回语言代码)
 if command -v script >/dev/null 2>&1; then
+    # 显式用 bash 跑: script -c 用的是 $SHELL, dash/sh 里没有 source, 会直接失败
+    cat >"$SB/pty_lang.sh" <<'PTY_EOF'
+source "$TEST_ROOT/install.sh" >/dev/null 2>&1
+chosen="$(prompt_language)"
+printf "CHOSEN=[%s]\n" "$chosen"
+PTY_EOF
     # 先等子 shell 起好, 输入后再保持 pty 打开一段时间, 否则 script 可能在子进程输出前就因 stdin EOF 退出 (竞态)
-    prompt_out="$({ sleep 1; printf '2\n'; sleep 2; } | TEST_ROOT="$ROOT" script -qec 'source "$TEST_ROOT/install.sh" >/dev/null 2>&1; chosen="$(prompt_language)"; printf "CHOSEN=[%s]\n" "$chosen"' /dev/null 2>/dev/null | tr -d '\r')"
+    prompt_out="$({ sleep 1; printf '2\n'; sleep 2; } | TEST_ROOT="$ROOT" script -qec "bash '$SB/pty_lang.sh'" /dev/null 2>/dev/null | tr -d '\r')"
     chosen_line="$(printf '%s\n' "$prompt_out" | sed -n 's/^CHOSEN=\[\(.*\)\]$/\1/p' | tail -1)"
     [ "$chosen_line" = zh-CN ] && grep -q 'Select language / 选择语言' <<<"$prompt_out" \
         && ok "交互语言提示可见且选中值不被提示文本污染" || bad "交互语言提示/选值: $prompt_out"
@@ -482,7 +528,14 @@ out="$( (load_locale en; apply_source_profile; ask_switch_mirror) 2>&1 )" && bad
 [ "$bado" = 1 ] && grep -q 'Official-only source profile' <<<"$out" \
     && ok "ask_switch_mirror: English profile 跳过并提示仅官方源" || bad "ask_switch_mirror official: $out"
 if command -v script >/dev/null 2>&1; then
-    prompt_out="$({ sleep 1; printf 'n\n\n'; sleep 2; } | TEST_ROOT="$ROOT" script -qec 'source "$TEST_ROOT/install.sh" >/dev/null 2>&1; load_locale zh-CN; apply_source_profile; ask_switch_mirror && echo M1=yes || echo M1=no; ask_switch_mirror && echo M2=yes || echo M2=no' /dev/null 2>/dev/null | tr -d '\r')"
+    cat >"$SB/pty_mirror.sh" <<'PTY_EOF'
+source "$TEST_ROOT/install.sh" >/dev/null 2>&1
+load_locale zh-CN
+apply_source_profile
+ask_switch_mirror && echo M1=yes || echo M1=no
+ask_switch_mirror && echo M2=yes || echo M2=no
+PTY_EOF
+    prompt_out="$({ sleep 1; printf 'n\n\n'; sleep 2; } | TEST_ROOT="$ROOT" script -qec "bash '$SB/pty_mirror.sh'" /dev/null 2>/dev/null | tr -d '\r')"
     grep -q 'M1=no' <<<"$prompt_out" && grep -q 'M2=yes' <<<"$prompt_out" \
         && grep -q '是否自动切换 Termux 软件镜像源' <<<"$prompt_out" \
         && ok "ask_switch_mirror: 中文 profile 提示可见, n 跳过 / 回车默认切换" || bad "ask_switch_mirror 中文: $prompt_out"

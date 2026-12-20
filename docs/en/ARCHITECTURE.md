@@ -149,16 +149,25 @@ hours; failure (offline etc.) retries after 1 hour, so startup does not stall ev
 does not waste a whole day. To check immediately: `OPENCODE_UPDATE_CHECK_INTERVAL=0 opencode` (or `opencode update`);
 to disable entirely: `OPENCODE_NO_AUTO_UPDATE=1 opencode`.
 
-Before every update, the current version is kept as `opencode.last-good` (with `.version.last-good`).
-After swapping in, the wrapper runs two offline checks (`--version` and `run --help`); any failure rolls back,
-so a "installed but cannot run" version is never left behind. Manual rollback: `opencode --rollback`.
+Before every update, the current version is kept as `opencode.last-good` (with `.version.last-good`): the copy is
+written to a temporary file and moved into place atomically, so an interrupted update never leaves a half-written
+backup. After swapping in, the wrapper runs two offline checks (`--version` and `run --help`); any failure rolls back,
+so a "installed but cannot run" version is never left behind. Until those checks pass, the old binary is also kept
+in the update's temporary directory (a hard link when on the same filesystem, so it costs no extra space), so a
+failed update restores the previous version even when the persistent backup is disabled.
+Manual rollback (`opencode --rollback`) copies last-good to a temporary file, runs `--version` on it, and only then
+swaps it in atomically; a broken backup is rejected and the current version is kept.
+Updates are serialized by a lock (`~/.local/opencode/.update.lock`): a second concurrent `opencode` /
+`opencode update` skips its update instead of downloading and swapping in parallel, and a lock left behind by a
+killed process is taken over once its PID is no longer alive.
 Only **one** previous version (N-1) is kept at a time; each update overwrites it, so disk use does not grow.
 
 To skip keeping a rollback copy, the interactive installer asks once "Keep rollback backup?", storing the answer in
 `~/.local/opencode/.keep-last-good`, which future updates reuse. Priority: `OPENCODE_KEEP_LAST_GOOD` env var >
 `.keep-last-good` > default keep. When disabled, `backup_last_good` skips and removes any existing `.last-good`,
-saving ~265MB and the 265MB copy write on each update; smoke checks still run, but failures have no automatic
-rollback, and `opencode --rollback` clearly reports that it is disabled.
+saving ~265MB and the 265MB copy write on each update; smoke checks still run and a failed update still restores the
+previous binary from the update's temporary directory, but there is no persistent N-1 copy and `opencode --rollback`
+clearly reports that it is disabled.
 
 > ⚠️ Use `opencode update` (or `upgrade`); **do not** let official auto-update run:
 > it only replaces files without re-running patchelf, reverting the interpreter to `/lib/ld-musl-aarch64.so.1`

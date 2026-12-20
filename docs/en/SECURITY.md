@@ -28,7 +28,7 @@ Language configuration is written to `~/.config/opencode-termux/config`; locale 
 | Truncated downloads, corrupted caches | npm verifies SHA-512 via `dist.integrity`; GitHub/opencode.ai tar.gz uses cross-source SHA-256; Alpine packages compared across mirrors; scripts compared across mirrors |
 | Single mirror tampered | Requires at least two identical copies; different versions take the highest; tar.gz cross-checked with opencode.ai API SHA-256 |
 | Installing without a verification value | npm without `dist.integrity` or tar.gz without SHA-256 is **not downloaded** |
-| Updated binary left unpatched / unable to run | Runs `--version` and `run --help` before swapping in; auto-rolls back on failure |
+| Updated binary left unpatched / unable to run | Runs `--version` before swapping in and `--version` + `run --help` after; auto-rolls back on failure (the previous binary is kept until the checks pass) |
 | Process killed after screen-off | Docs give keep-alive settings; no privilege escalation involved |
 
 ### Not mitigated

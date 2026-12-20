@@ -274,7 +274,7 @@ rm -f ~/.local/opencode/.keep-last-good   # 恢复默认: 保留
 OPENCODE_KEEP_LAST_GOOD=0 opencode update
 ```
 
-关闭后 `opencode --rollback` 不可用；更新过程中的 smoke 检查仍会执行，只是失败时没有自动回退。
+关闭后 `opencode --rollback` 不可用；更新过程中的 smoke 检查仍会执行，换入失败时仍会从本次更新的临时目录把旧版本换回来——省掉的只是供手动回滚用的长期上一版副本。
 
 ## 后台保活建议
 

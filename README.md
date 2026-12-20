@@ -282,7 +282,7 @@ Temporary override:
 OPENCODE_KEEP_LAST_GOOD=0 opencode update
 ```
 
-When disabled, `opencode --rollback` is unavailable; smoke checks still run, but failures have no automatic rollback copy.
+When disabled, `opencode --rollback` is unavailable; smoke checks still run, and a failed update still restores the previous binary from that update's temporary directory — only the persistent previous-version copy for manual rollback is skipped.
 
 ## Keep-alive recommendations
 

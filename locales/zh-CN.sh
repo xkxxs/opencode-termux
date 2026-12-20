@@ -171,6 +171,8 @@ LC=(
   [W_ROLLBACK_DISABLED]='!! 已关闭回滚备份 (安装时选择不保留, 或 OPENCODE_KEEP_LAST_GOOD=0), 没有 last-good 可回滚'
   [W_ROLLED_BACK]='✓ 已回滚到 %s'
   [W_NO_LAST_GOOD]='!! 没有 last-good 可回滚'
+  [W_LAST_GOOD_BROKEN]='!! 上一版备份跑不起来 (备份损坏?), 已保留当前版本。可用 opencode update --force 重装'
+  [W_UPDATE_BUSY]='!! 已有另一个 opencode 更新在进行中, 本次跳过'
   [W_NO_LOADER]='!! 私有 musl loader 未就绪, 请重跑安装器'
   [W_AUTO_DETECTED]='→ 检测到新版本 %s (当前 %s), 自动更新…'
   [W_AUTO_DONE]='→ 更新完毕, 继续启动 opencode…'

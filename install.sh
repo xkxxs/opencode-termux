@@ -208,6 +208,8 @@ LC=(
   [W_ROLLBACK_DISABLED]='!! Rollback backup is disabled (chosen at install or OPENCODE_KEEP_LAST_GOOD=0); no last-good to roll back to'
   [W_ROLLED_BACK]='✓ Rolled back to %s'
   [W_NO_LAST_GOOD]='!! No last-good version to roll back to'
+  [W_LAST_GOOD_BROKEN]='!! Last-good backup does not run (broken backup?); current version kept. Reinstall with: opencode update --force'
+  [W_UPDATE_BUSY]='!! Another opencode update is already in progress; skipping this update'
   [W_NO_LOADER]='!! Private musl loader not ready; rerun the installer'
   [W_AUTO_DETECTED]='→ New version %s detected (current %s); updating automatically…'
   [W_AUTO_DONE]='→ Update complete; starting opencode…'
@@ -410,6 +412,8 @@ LC=(
   [W_ROLLBACK_DISABLED]='!! 已关闭回滚备份 (安装时选择不保留, 或 OPENCODE_KEEP_LAST_GOOD=0), 没有 last-good 可回滚'
   [W_ROLLED_BACK]='✓ 已回滚到 %s'
   [W_NO_LAST_GOOD]='!! 没有 last-good 可回滚'
+  [W_LAST_GOOD_BROKEN]='!! 上一版备份跑不起来 (备份损坏?), 已保留当前版本。可用 opencode update --force 重装'
+  [W_UPDATE_BUSY]='!! 已有另一个 opencode 更新在进行中, 本次跳过'
   [W_NO_LOADER]='!! 私有 musl loader 未就绪, 请重跑安装器'
   [W_AUTO_DETECTED]='→ 检测到新版本 %s (当前 %s), 自动更新…'
   [W_AUTO_DONE]='→ 更新完毕, 继续启动 opencode…'
@@ -445,7 +449,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.20.4"
+SCRIPT_VERSION="2026.12.20.5"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
@@ -493,6 +497,7 @@ config_read_lang() {
     normalize_lang "$v"
 }
 
+# shellcheck disable=SC2120  # $1 可选: 多数调用点不传参 (按 环境变量/配置/LANG 解析)
 resolve_lang() {
     local explicit="${1:-}" v=""
     if [ -n "$explicit" ]; then
@@ -668,6 +673,7 @@ case "$OPENCODE_DOWNLOAD_SPEED_TIME" in ''|*[!0-9]*) OPENCODE_DOWNLOAD_SPEED_TIM
 # 官方 API: {"channel":"latest",...,"version":"2.0.32",...}; 失败再依次用
 # npm view / GitHub Release tag / update API 的 artifacts 兜底。
 # 参数: $1 = 超时秒数 (默认 20)
+# shellcheck disable=SC2120  # $1 可选: 安装器不传 (用默认 20s), wrapper 会传 10
 oc_latest_version() {
     local timeout="${1:-20}" v=""
     v="$(curl -fsSL --max-time "$timeout" "$UPDATE_API" 2>/dev/null \
@@ -1502,15 +1508,26 @@ keep_last_good() {
 
 # 换入新版本之前, 把当前的二进制 / 版本号存成 last-good (供回滚)。
 # 只需要当前运行的二进制: 运行方式已统一为 native, 没有别的副本要同步。
+# 先写临时文件再原子换入: 更新中途被杀 (Ctrl-C / 系统杀后台) 不会把 last-good
+# 留成半截文件 —— 半截的 last-good 一旦被 --rollback 换入, 就是"回滚到一个坏版本"。
 backup_last_good() {
     if ! keep_last_good; then
-        # 关闭时顺手清掉旧版本留下的副本, 让磁盘真正省下来
-        rm -f "$REAL_BIN.last-good" "$VERSION_FILE.last-good" 2>/dev/null || true
+        # 关闭时顺手清掉旧版本留下的副本 (含上次中断留下的临时文件), 让磁盘真正省下来
+        rm -f "$REAL_BIN.last-good" "$VERSION_FILE.last-good" \
+              "$REAL_BIN".last-good.tmp.* 2>/dev/null || true
         return 0
     fi
     [ -f "$REAL_BIN" ] || return 0
-    cp -f "$REAL_BIN" "$REAL_BIN.last-good" 2>/dev/null || true
-    chmod +x "$REAL_BIN.last-good" 2>/dev/null || true
+    local tmp="$REAL_BIN.last-good.tmp.$$"
+    rm -f "$tmp" 2>/dev/null || true
+    if cp -f "$REAL_BIN" "$tmp" 2>/dev/null; then
+        chmod +x "$tmp" 2>/dev/null || true
+        # 同目录内 mv 是原子替换; 换入失败就只清掉临时文件, 原有 last-good 保持不动
+        mv -f "$tmp" "$REAL_BIN.last-good" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+    else
+        # 拷贝失败 (磁盘满等): 不动原有 last-good, 只清掉半截临时文件
+        rm -f "$tmp" 2>/dev/null || true
+    fi
     if [ -f "$VERSION_FILE" ]; then
         cp -f "$VERSION_FILE" "$VERSION_FILE.last-good" 2>/dev/null || true
     fi
@@ -1730,6 +1747,7 @@ config_read_lang() {
     [ -n "$v" ] || return 1
     normalize_lang "$v"
 }
+# shellcheck disable=SC2120  # $1 可选: 多数调用点不传参 (按 环境变量/配置/LANG 解析)
 resolve_lang() {
     local explicit="${1:-}" v=""
     if [ -n "$explicit" ]; then
@@ -1880,6 +1898,7 @@ case "$OPENCODE_DOWNLOAD_SPEED_TIME" in ''|*[!0-9]*) OPENCODE_DOWNLOAD_SPEED_TIM
 # 官方 API: {"channel":"latest",...,"version":"2.0.32",...}; 失败再依次用
 # npm view / GitHub Release tag / update API 的 artifacts 兜底。
 # 参数: $1 = 超时秒数 (默认 20)
+# shellcheck disable=SC2120  # $1 可选: 安装器不传 (用默认 20s), wrapper 会传 10
 oc_latest_version() {
     local timeout="${1:-20}" v=""
     v="$(curl -fsSL --max-time "$timeout" "$UPDATE_API" 2>/dev/null \
@@ -2427,29 +2446,104 @@ keep_last_good() {
 
 # 换入新版本之前, 把当前的二进制 / 版本号存成 last-good (供回滚)。
 # 只需要当前运行的二进制: 运行方式已统一为 native, 没有别的副本要同步。
+# 先写临时文件再原子换入: 更新中途被杀 (Ctrl-C / 系统杀后台) 不会把 last-good
+# 留成半截文件 —— 半截的 last-good 一旦被 --rollback 换入, 就是"回滚到一个坏版本"。
 backup_last_good() {
     if ! keep_last_good; then
-        # 关闭时顺手清掉旧版本留下的副本, 让磁盘真正省下来
-        rm -f "$REAL_BIN.last-good" "$VERSION_FILE.last-good" 2>/dev/null || true
+        # 关闭时顺手清掉旧版本留下的副本 (含上次中断留下的临时文件), 让磁盘真正省下来
+        rm -f "$REAL_BIN.last-good" "$VERSION_FILE.last-good" \
+              "$REAL_BIN".last-good.tmp.* 2>/dev/null || true
         return 0
     fi
     [ -f "$REAL_BIN" ] || return 0
-    cp -f "$REAL_BIN" "$REAL_BIN.last-good" 2>/dev/null || true
-    chmod +x "$REAL_BIN.last-good" 2>/dev/null || true
+    local tmp="$REAL_BIN.last-good.tmp.$$"
+    rm -f "$tmp" 2>/dev/null || true
+    if cp -f "$REAL_BIN" "$tmp" 2>/dev/null; then
+        chmod +x "$tmp" 2>/dev/null || true
+        # 同目录内 mv 是原子替换; 换入失败就只清掉临时文件, 原有 last-good 保持不动
+        mv -f "$tmp" "$REAL_BIN.last-good" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+    else
+        # 拷贝失败 (磁盘满等): 不动原有 last-good, 只清掉半截临时文件
+        rm -f "$tmp" 2>/dev/null || true
+    fi
     if [ -f "$VERSION_FILE" ]; then
         cp -f "$VERSION_FILE" "$VERSION_FILE.last-good" 2>/dev/null || true
     fi
 }
 
 # 回滚到上一次成功安装的二进制 (smoke gate 失败或手动 --rollback)。
+# 先复制到临时文件并真的跑一次 --version, 验证通过才原子换入: 坏掉的 last-good
+# (半截文件 / 运行库不兼容) 不会覆盖当前还能用的版本。
+# 返回: 0 = 已回滚; 1 = 没有 last-good 或换入失败; 2 = last-good 跑不起来, 已拒绝。
 restore_last_good() {
     [ -f "$REAL_BIN.last-good" ] || return 1
-    cp -f "$REAL_BIN.last-good" "$REAL_BIN" || return 1
-    chmod +x "$REAL_BIN"
+    local tmp="$REAL_BIN.rollback.tmp.$$"
+    rm -f "$tmp" 2>/dev/null || true
+    cp -f "$REAL_BIN.last-good" "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+    chmod +x "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+    if ! run_opencode "$tmp" --version >/dev/null 2>&1; then
+        rm -f "$tmp" 2>/dev/null || true
+        return 2
+    fi
+    mv -f "$tmp" "$REAL_BIN" || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+    chmod +x "$REAL_BIN" 2>/dev/null || true
     if [ -f "$VERSION_FILE.last-good" ]; then
-        cp -f "$VERSION_FILE.last-good" "$VERSION_FILE"
+        cp -f "$VERSION_FILE.last-good" "$VERSION_FILE" 2>/dev/null || true
     fi
     return 0
+}
+
+# ---------- 更新锁 ----------
+# 两个终端同时启动 (或一个在 opencode update、另一个触发启动自动更新) 会各自下载一份
+# 265MB 并交叉换入; 其中一个 smoke 失败回滚时, 还可能把另一个刚装好的版本换回去。
+# 这里用 mkdir 原子锁 (Termux 默认没有 flock): 拿不到锁的一方直接跳过本次更新。
+# 持有者被杀 (锁没来得及释放) 时, 后来者按 pid 判定已死就接管, 锁不会永久卡住。
+UPDATE_LOCK_DIR="$BIN_DIR/.update.lock"
+
+lock_holder_alive() {
+    local pid="${1:-}"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid" -gt 0 ] || return 1
+    kill -0 "$pid" 2>/dev/null
+}
+
+acquire_update_lock() {
+    local pid
+    mkdir -p "$BIN_DIR" 2>/dev/null || true
+    if mkdir "$UPDATE_LOCK_DIR" 2>/dev/null; then
+        printf '%s\n' "$$" >"$UPDATE_LOCK_DIR/pid" 2>/dev/null || true
+        return 0
+    fi
+    pid="$(cat "$UPDATE_LOCK_DIR/pid" 2>/dev/null || true)"
+    if lock_holder_alive "$pid"; then
+        return 1
+    fi
+    # 陈旧锁 (持有者已死 / pid 文件缺失): 接管
+    rm -rf "$UPDATE_LOCK_DIR" 2>/dev/null || true
+    mkdir "$UPDATE_LOCK_DIR" 2>/dev/null || return 1
+    printf '%s\n' "$$" >"$UPDATE_LOCK_DIR/pid" 2>/dev/null || true
+    return 0
+}
+
+release_update_lock() {
+    local pid
+    pid="$(cat "$UPDATE_LOCK_DIR/pid" 2>/dev/null || true)"
+    [ "$pid" = "$$" ] || return 0
+    rm -rf "$UPDATE_LOCK_DIR" 2>/dev/null || true
+}
+
+# $1=函数名, 其余=参数: 在更新锁内执行。锁被占用返回 2 (已打印提示),
+# 否则返回该函数的退出码。
+with_update_lock() {
+    local fn="$1"; shift
+    local rc=0
+    if ! acquire_update_lock; then
+        printf '%s\n' "$(msg W_UPDATE_BUSY)" >&2
+        return 2
+    fi
+    "$fn" "$@" || rc=$?
+    release_update_lock
+    return "$rc"
 }
 
 # 下载 → 解压 → 打补丁 → 验证 → 原子换入。失败返回 1 (保留旧二进制)。
@@ -2488,8 +2582,21 @@ do_update() {
     fi
     printf '%s\n' "$(msg W_PATCH_OK_UPDATE)"
 
-    # 换入前保存上一版, 供 smoke gate 失败时回滚。
+    # 换入前保存上一版 (长期备份, 供 opencode --rollback)。
     backup_last_good
+
+    # smoke gate 期间把旧二进制暂存在更新临时目录里 (同一文件系统优先用硬链接,
+    # 不额外占空间; 跨文件系统退化成拷贝)。这样即使关掉了 last-good 长期备份,
+    # 换入后跑不起来时也能把旧版本原样换回来, 不会留下一个坏掉的 opencode。
+    local PREV_BIN="$TMP/prev-opencode" PREV_VER="$TMP/prev-version" have_prev=0
+    if [ -f "$REAL_BIN" ]; then
+        if ln "$REAL_BIN" "$PREV_BIN" 2>/dev/null || cp -f "$REAL_BIN" "$PREV_BIN" 2>/dev/null; then
+            have_prev=1
+        else
+            rm -f "$PREV_BIN" 2>/dev/null || true
+        fi
+    fi
+    [ -f "$VERSION_FILE" ] && cp -f "$VERSION_FILE" "$PREV_VER" 2>/dev/null || true
 
     mv -f "$NEW_BIN" "$REAL_BIN" || return 1
     chmod +x "$REAL_BIN"
@@ -2507,8 +2614,19 @@ do_update() {
         smoke_ok=0
     fi
     if [ "$smoke_ok" != 1 ]; then
-        if restore_last_good; then
+        local rc=0 restored=0
+        if [ "$have_prev" = 1 ] && mv -f "$PREV_BIN" "$REAL_BIN" 2>/dev/null; then
+            chmod +x "$REAL_BIN" 2>/dev/null || true
+            [ -f "$PREV_VER" ] && cp -f "$PREV_VER" "$VERSION_FILE" 2>/dev/null || true
+            restored=1
+        else
+            restore_last_good || rc=$?
+            if [ "$rc" = 0 ]; then restored=1; fi
+        fi
+        if [ "$restored" = 1 ]; then
             printf '%s\n' "$(msg W_SMOKE_ROLLBACK_TO "$(cat "$VERSION_FILE" 2>/dev/null || msg W_UNKNOWN_VERSION)")" >&2
+        elif [ "$rc" = 2 ]; then
+            printf '%s\n' "$(msg W_LAST_GOOD_BROKEN)" >&2
         else
             printf '%s\n' "$(msg W_SMOKE_NO_ROLLBACK)" >&2
         fi
@@ -2539,7 +2657,7 @@ case "${1:-}" in
             exit 0
         fi
 
-        do_update "$VERSION" || exit 1
+        with_update_lock do_update "$VERSION" || exit 1
         ;;
     self-update|--self-update)
         printf '%s\n' "$(msg W_CHECK_INSTALLER)"
@@ -2552,7 +2670,15 @@ case "${1:-}" in
             mark_update_checked
             exit 0
         fi
-        run_installer_from_remote || { printf '%s\n' "$(msg W_SCRIPT_UPDATE_FAILED)" >&2; exit 1; }
+        RC=0
+        with_update_lock run_installer_from_remote || RC=$?
+        if [ "$RC" = 2 ]; then
+            exit 1
+        fi
+        if [ "$RC" != 0 ]; then
+            printf '%s\n' "$(msg W_SCRIPT_UPDATE_FAILED)" >&2
+            exit 1
+        fi
         mark_update_checked
         printf '%s\n' "$(msg W_SCRIPT_UPDATED)"
         ;;
@@ -2561,8 +2687,13 @@ case "${1:-}" in
             printf '%s\n' "$(msg W_ROLLBACK_DISABLED)" >&2
             exit 1
         fi
-        if restore_last_good; then
+        RC=0
+        restore_last_good || RC=$?
+        if [ "$RC" = 0 ]; then
             printf '%s\n' "$(msg W_ROLLED_BACK "$(cat "$VERSION_FILE" 2>/dev/null || msg W_UNKNOWN_VERSION)")"
+        elif [ "$RC" = 2 ]; then
+            printf '%s\n' "$(msg W_LAST_GOOD_BROKEN)" >&2
+            exit 1
         else
             printf '%s\n' "$(msg W_NO_LAST_GOOD)" >&2
             exit 1
@@ -2591,9 +2722,12 @@ case "${1:-}" in
                 CURRENT="$(current_version)"
                 if [ -z "$CURRENT" ] || ! version_ge "$CURRENT" "$LATEST"; then
                     printf '%s\n' "$(msg W_AUTO_DETECTED "$LATEST" "${CURRENT:-$(msg W_UNKNOWN_VERSION)}")"
-                    if do_update "$LATEST"; then
+                    RC=0
+                    with_update_lock do_update "$LATEST" || RC=$?
+                    if [ "$RC" = 0 ]; then
                         printf '%s\n' "$(msg W_AUTO_DONE)"
-                    else
+                    elif [ "$RC" != 2 ]; then
+                        # 锁被占用 (另一个进程正在更新) 时不记失败: 让它更新完, 下次启动再查
                         printf '%s\n' "$(msg W_AUTO_FAIL)" >&2
                         mark_update_checked 0
                     fi
@@ -2606,7 +2740,7 @@ case "${1:-}" in
                 printf '%s\n' "$(msg W_INSTALLER_HAS_UPDATE "$LOCAL_SCRIPT" "$REMOTE_SCRIPT")"
                 if [ "${OPENCODE_AUTO_UPDATE_INSTALLER:-0}" = "1" ]; then
                     printf '%s\n' "$(msg W_INSTALLER_AUTO_UPDATING "$BIN_DIR")"
-                    if run_installer_from_remote >>"$BIN_DIR/self-update.log" 2>&1; then
+                    if with_update_lock run_installer_from_remote >>"$BIN_DIR/self-update.log" 2>&1; then
                         printf '%s\n' "$(msg W_INSTALLER_AUTO_OK)"
                     else
                         printf '%s\n' "$(msg W_INSTALLER_AUTO_FAIL)" >&2

@@ -143,16 +143,22 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 想立即检查用 `OPENCODE_UPDATE_CHECK_INTERVAL=0 opencode`（或直接 `opencode update`），
 完全关闭用 `OPENCODE_NO_AUTO_UPDATE=1 opencode`。
 
-每次更新前会把当前版本保留为 `opencode.last-good`（连同 `.version.last-good`）；
-换入后自动跑 `--version` 和 `run --help` 两道离线检查，
-任一失败就回滚，不会留下“装好了但跑不起来”的版本。手动回滚：`opencode --rollback`。
+每次更新前会把当前版本保留为 `opencode.last-good`（连同 `.version.last-good`）：先写临时文件再原子换入，
+更新中途被杀也不会留下半截备份。换入后自动跑 `--version` 和 `run --help` 两道离线检查，
+任一失败就回滚，不会留下“装好了但跑不起来”的版本。检查通过前，旧二进制还会暂存在本次更新的临时目录里
+（同一文件系统时用硬链接，不额外占空间），所以即使关掉了长期备份，换入失败也能把旧版本原样换回来。
+手动回滚 `opencode --rollback` 会先把 last-good 复制到临时文件、跑一次 `--version` 验证通过才原子换入；
+备份损坏时直接拒绝回滚并保留当前版本。更新由锁（`~/.local/opencode/.update.lock`）串行化：
+同时启动的第二个 `opencode` / `opencode update` 会跳过本次更新，而不是并行下载、交叉换入；
+持有者被杀留下的锁，在其 pid 不再存活后由后来者接管。
 同一时间只保留 **一份** 上一版（N-1），每次更新覆盖，不会越攒越多。
 
 不想保留回滚副本时，交互安装时会问一次「是否保留版本回滚备份?」，选择写入
 `~/.local/opencode/.keep-last-good`，之后更新一直沿用。优先级：环境变量
 `OPENCODE_KEEP_LAST_GOOD` > `.keep-last-good` > 默认保留。
 关闭后 `backup_last_good` 直接跳过并清掉已有的 `.last-good`，省下约 265MB 和每次更新复制
-265MB 的写入；smoke 检查照跑，但失败时没有自动回退，`opencode --rollback` 会明确提示已关闭。
+265MB 的写入；smoke 检查照跑，换入失败时仍会从本次更新的临时目录把旧版本换回来，
+只是没有可供手动回滚的长期上一版副本，`opencode --rollback` 会明确提示已关闭。
 
 > ⚠️ 用 `opencode update`（或 `upgrade`），**不要**让官方自己更新：
 > 官方更新只替换文件、不重跑 patchelf，更新完 interpreter 变回 `/lib/ld-musl-aarch64.so.1` 就跑不起来了。

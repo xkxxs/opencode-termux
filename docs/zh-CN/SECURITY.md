@@ -27,7 +27,7 @@
 | 下载被截断、缓存损坏 | npm 用 `dist.integrity` 校验 SHA-512；GitHub/opencode.ai tar.gz 用跨源 SHA-256；Alpine 包多镜像比对；脚本多镜像比对 |
 | 单个镜像被篡改 | 至少两份副本内容一致才采用；版本号不同则取最高版本；tar.gz 用 opencode.ai API 的 SHA-256 交叉校验 |
 | 拿不到校验值仍继续安装 | npm 包取不到 `dist.integrity`、tar.gz 取不到 SHA-256 时**不下载** |
-| 更新后二进制未打补丁、无法运行 | 换入前跑 `--version` 和 `run --help` 验证，失败自动回滚 |
+| 更新后二进制未打补丁、无法运行 | 换入前跑 `--version` 验证，换入后再跑 `--version` 和 `run --help`；失败自动回滚（检查通过前旧二进制一直保留） |
 | 息屏后进程被杀 | 文档给出保活设置；不涉及权限提升 |
 
 ### 防不住的

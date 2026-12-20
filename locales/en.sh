@@ -171,6 +171,8 @@ LC=(
   [W_ROLLBACK_DISABLED]='!! Rollback backup is disabled (chosen at install or OPENCODE_KEEP_LAST_GOOD=0); no last-good to roll back to'
   [W_ROLLED_BACK]='✓ Rolled back to %s'
   [W_NO_LAST_GOOD]='!! No last-good version to roll back to'
+  [W_LAST_GOOD_BROKEN]='!! Last-good backup does not run (broken backup?); current version kept. Reinstall with: opencode update --force'
+  [W_UPDATE_BUSY]='!! Another opencode update is already in progress; skipping this update'
   [W_NO_LOADER]='!! Private musl loader not ready; rerun the installer'
   [W_AUTO_DETECTED]='→ New version %s detected (current %s); updating automatically…'
   [W_AUTO_DONE]='→ Update complete; starting opencode…'

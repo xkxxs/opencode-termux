@@ -1,8 +1,8 @@
 # opencode-termux
 
-**Run official OpenCode natively on Android with Termux — one-command install, China mirror switching, DNS repair, no root, no proot, auto update and rollback.**
+**Run official OpenCode natively on Android with Termux — one-command install, DNS repair, no root, no proot, auto update and rollback. English (default) is for global users and uses official sources only; 简体中文 is for mainland China users and uses the China mirror profile.**
 
-**在 Android 上通过 Termux 原生运行官方 OpenCode：一键安装、国内镜像自动切换、DNS 探测修复、无 root / 无 proot、自动更新与回滚。**
+**在 Android 上通过 Termux 原生运行官方 OpenCode：一键安装、DNS 探测修复、无 root / 无 proot、自动更新与回滚。English（默认）面向海外用户，仅使用官方源；简体中文面向国内用户，使用国内镜像 profile。**
 
 [![release](https://img.shields.io/github/v/release/xkxxs/opencode-termux?label=release&color=blue)](https://github.com/xkxxs/opencode-termux/releases)
 [![license](https://img.shields.io/badge/license-MIT-3fb950)](LICENSE)
@@ -13,9 +13,12 @@
 
 This project installs the official OpenCode CLI **V2** (`@opencode/cli-linux-arm64-musl`) on Termux (Android ARM64) with a pure shell installer. It ships no npm package and uses a single native runtime mode: **no root, no proot**. It includes DNS probing/repair, source integrity checks, automatic rollback on failed updates, and an English/Chinese UI.
 
-- **English profile (`en`, default): official sources only** — GitHub raw for installer/dns53/self-update, `registry.npmjs.org`, `opencode.ai`, GitHub Releases direct, `dl-cdn.alpinelinux.org`, global public DNS. No third-party mirrors.
-- **Chinese profile (`zh-CN`): current China mirror setup** — gh-proxy / jsDelivr / raw cross-checked mirrors, npm registry following your local config (e.g. npmmirror), Termux apt mirror speed/freshness testing, China Alpine mirrors, and China public DNS.
-- **Phase 1 languages**: English and Simplified Chinese.
+Language options map to regions and source profiles:
+
+- **English (`en`, default) — global users (outside mainland China)**: official sources only — GitHub raw for installer/dns53/self-update, `registry.npmjs.org`, `opencode.ai`, GitHub Releases direct, `dl-cdn.alpinelinux.org`, global public DNS. No third-party mirrors are accessed.
+- **简体中文 (`zh-CN`) — mainland China users**: China mirror profile — gh-proxy / jsDelivr / raw cross-checked mirrors, npm registry following your local config (e.g. npmmirror), Termux apt mirror testing, China Alpine mirrors, and China public DNS.
+
+The English README targets global users; [README.zh-CN.md](README.zh-CN.md) targets mainland China users.
 
 ## Install in 30 seconds
 
@@ -37,9 +40,9 @@ Requirements: **Termux + aarch64 (ARM64)**. No root, no proot.
 Default disk usage is about **530MB** (current version + one rollback copy, ~265MB each);
 disabling rollback backups reduces it to about 265MB. See [Disk usage](#disk-usage).
 
-> **Chinese network users:** see [README.zh-CN.md](README.zh-CN.md) for the gh-proxy / jsDelivr mirror
-> one-liners. The official one-liner above still works and selects the English profile; pass
-> `--lang zh-CN` (or choose 中文 in the prompt) to use the China mirror profile.
+> **In mainland China?** Choose 中文 at the language prompt (or pass `--lang zh-CN`) to use the
+> China mirror profile. See [README.zh-CN.md](README.zh-CN.md) for the China mirror one-liners;
+> the official URL above also works.
 
 ## Screenshots
 
@@ -66,8 +69,10 @@ Language priority:
 - Non-interactive installs (`--yes`) never prompt; they resolve the same order.
 - The wrapper resolves the same language/config at startup and loads catalogs from `~/.local/opencode/locales/`.
 - The selected language also determines the **source profile**:
+  - **English (`en` → `official`)** is intended for global users outside mainland China.
+  - **简体中文 (`zh-CN` → `china`)** is intended for mainland China users.
 
-| Component | English (`en` → `official`) | 中文 (`zh-CN` → `china`) |
+| Component | English (`en` → `official`, global) | 中文 (`zh-CN` → `china`, mainland China) |
 |---|---|---|
 | Installer script / dns53 / self-update | GitHub raw official URLs only | gh-proxy / jsDelivr / raw parallel mirrors + cross-check |
 | OpenCode package | npm only from `registry.npmjs.org` → `opencode.ai` → GitHub Releases direct | npm follows local registry config (e.g. npmmirror) → `opencode.ai` → gh-proxy → GitHub Releases direct |
@@ -95,7 +100,7 @@ Running OpenCode on Android is rarely an OpenCode problem:
 |---|---|
 | Official installer misdetects Termux, installs glibc build, segfaults | Pins official `@opencode/cli-linux-arm64-musl`; `patchelf` only changes the interpreter |
 | Android has no `/etc/resolv.conf`; musl falls back to `127.0.0.1:53` and API calls time out after 5s | Private musl loader + `/sdcard/.oc-resolv`; `dns-bootstrap` tests upstream DNS and writes working servers |
-| Slow or blocked GitHub / npm / Alpine downloads | Language-driven source profile: official-only for English; multi-mirror fallback and cross-checking for Chinese |
+| Slow or blocked GitHub / npm / Alpine downloads (e.g. mainland China networks) | Language-driven source profiles: official-only for English (global users); multi-mirror fallback and cross-checking for Chinese (mainland China users) |
 | Official auto-update replaces the patched binary with an unpatched one | Official auto-update disabled; wrapper takes over `update`: check → download → patchelf → verify → atomic swap |
 | A failed update leaves a broken installation | Keeps last-good; verifies and auto-rolls back; manual `opencode --rollback` |
 | Too slow to also use proot | Single native runtime mode only |
@@ -106,9 +111,9 @@ Running OpenCode on Android is rarely an OpenCode problem:
 **Good fit:**
 
 - You want **official** OpenCode on your phone, not third-party rebuilds
-- You are on a network where direct GitHub/npm downloads may be slow or unstable
 - You accept ~530MB disk usage (or ~265MB without rollback) for auto-update and rollback
 - You already use Termux or can spend 5 minutes installing it
+- You are in mainland China and direct GitHub/npm downloads are slow or unstable — select 中文 for the China mirror profile
 
 **Not a fit:**
 
@@ -185,10 +190,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xkxxs/opencode-termux/main/i
 
 | Download | Strategy |
 |---|---|
-| Installer script, dns53 component | Chinese profile: gh-proxy / jsDelivr / raw fetched in parallel (gh-proxy gets a timestamp to bypass cache; 25s total fetch limit), copies cross-checked: same version must have identical content. English profile: official GitHub raw only |
-| Termux apt sources | Interactive + Chinese profile only: probes mirror freshness/speed and **verifies an actual `.deb` downloads**, tries candidates in order until one works, then runs `pkg upgrade`. Tsinghua Termux mirror removed (IPv4 403) |
-| OpenCode package | **npm primary**; Chinese profile follows configured registry (e.g. npmmirror) and alternates npmmirror/npmjs; English profile uses npmjs only. Falls back to **opencode.ai → gh-proxy (Chinese only) → GitHub Releases direct**. npm packages verified with `dist.integrity` (SHA-512); tar.gz verified with SHA-256 from opencode.ai API, then GitHub asset digest / `SHA256SUMS` |
-| musl runtime libraries | Multiple Alpine mirrors each provide a copy; at least two must match; Chinese profile uses four mirrors, English profile uses official `dl-cdn.alpinelinux.org` |
+| Installer script, dns53 component | English profile: official GitHub raw only. Chinese profile: gh-proxy / jsDelivr / raw fetched in parallel (gh-proxy gets a timestamp to bypass cache; 25s total fetch limit), copies cross-checked: same version must have identical content |
+| Termux apt sources | English profile: mirror switching skipped (keeps current/official config). Chinese profile (interactive): probes mirror freshness/speed and **verifies an actual `.deb` downloads**, tries candidates in order until one works, then runs `pkg upgrade`. Tsinghua Termux mirror removed (IPv4 403) |
+| OpenCode package | **npm primary**; English profile uses `registry.npmjs.org` only; Chinese profile follows configured registry (e.g. npmmirror) and alternates npmmirror/npmjs. Falls back to **opencode.ai → gh-proxy (Chinese profile only) → GitHub Releases direct**. npm packages verified with `dist.integrity` (SHA-512); tar.gz verified with SHA-256 from opencode.ai API, then GitHub asset digest / `SHA256SUMS` |
+| musl runtime libraries | English profile uses official `dl-cdn.alpinelinux.org` only; Chinese profile uses multiple Alpine mirrors, each providing a copy with at least two matching |
 
 Every download category has integrity checks; details and limitations are in
 [Architecture](docs/en/ARCHITECTURE.md#download-and-verification-strategy) and
@@ -301,7 +306,7 @@ update/rollback flow are in [Architecture](docs/en/ARCHITECTURE.md).
 | npm down / truncated package | Single npm source unavailable | Automatically falls back to opencode.ai / gh-proxy (Chinese) / GitHub Releases; or force with `OPENCODE_DOWNLOAD_SOURCE=github opencode update` |
 | Slow downloads — will it switch sources endlessly? | Slow ≠ broken | No. Only connection/HTTP/truncation/unpack/verify failures switch; 120s below 1KB/s counts as stalled. Total time unlimited by default (`OPENCODE_DOWNLOAD_MAX_TIME=seconds` to cap) |
 | Wrong language chosen at install / want to switch | Language is persisted in config and drives source profile | Rerun installer and choose in step 1, or `bash install.sh --lang en` / `--lang zh-CN`, or edit `lang=` in `~/.config/opencode-termux/config`; temporary override `OPENCODE_LANG=en opencode` |
-| Why doesn't English mode use local mirrors? | English profile is official-only by design | Use Chinese profile (`--lang zh-CN`) for gh-proxy / jsDelivr / npmmirror / China Alpine mirrors |
+| Why doesn't English mode use China mirrors? | English profile is for global users and official-only by design | If you are in mainland China, use the Chinese profile (`--lang zh-CN`) for gh-proxy / jsDelivr / npmmirror / China Alpine mirrors |
 | V1 session history | V2 migrates V1 data | Shares `~/.local/share/opencode`; history remains after upgrade |
 | `opencode: command not found` after install | Current shell has not read new `.bashrc` | Normal install creates `$PREFIX/bin/opencode` symlink; otherwise `exec $SHELL -l` or new session, or rerun installer |
 | Storage permission denied → install/startup fails | Storage permission is a hard prerequisite for `/sdcard/.oc-resolv` | Run `termux-setup-storage`, allow, then rerun installer/opencode |

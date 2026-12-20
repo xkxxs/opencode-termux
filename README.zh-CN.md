@@ -1,8 +1,8 @@
 # opencode-termux
 
-**Run official OpenCode natively on Android with Termux — one-command install, China mirror switching, DNS repair, no root, no proot, auto update and rollback.**
+**Run official OpenCode natively on Android with Termux — one-command install, DNS repair, no root, no proot, auto update and rollback. English (default) is for global users and uses official sources only; 简体中文 is for mainland China users and uses the China mirror profile.**
 
-**在 Android 上通过 Termux 原生运行官方 OpenCode：一键安装、国内镜像自动切换、DNS 探测修复、无 root / 无 proot、自动更新与回滚。**
+**在 Android 上通过 Termux 原生运行官方 OpenCode：一键安装、DNS 探测修复、无 root / 无 proot、自动更新与回滚。English（默认）面向海外用户，仅使用官方源；简体中文面向国内用户，使用国内镜像 profile。**
 
 [English](README.md) | **简体中文**
 
@@ -103,9 +103,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xkxxs/opencode-termux/main/i
 非交互安装（`--yes`）不弹窗，按上述顺序解析；`--lang en|zh-CN` 会保存到配置，`OPENCODE_LANG` 只对本次生效。
 wrapper 启动时同样读取该配置，并从 `~/.local/opencode/locales/` 加载对应语言包。
 
-**语言同时决定下载来源 profile：**
+**语言选项对应地区群体，并同时决定下载来源 profile：**
 
-| | English（`en`，默认） | 中文（`zh-CN`） |
+- **English（`en`，默认）**：面向海外用户（中国大陆以外），仅使用官方源。
+- **中文（`zh-CN`）**：面向国内用户，使用国内镜像 profile。
+
+| | English（`en`，默认，海外） | 中文（`zh-CN`，国内） |
 |---|---|---|
 | 安装脚本 / dns53 / self-update | 仅 GitHub raw 官方源 | gh-proxy / jsDelivr / raw 多镜像交叉比对 |
 | OpenCode 包 | npm 主源（仅 registry.npmjs.org）→ opencode.ai → GitHub Releases 直连 | npm 跟随本机 registry（可走 npmmirror）→ opencode.ai → gh-proxy → GitHub Releases 直连 |
@@ -315,7 +318,7 @@ registry（例如 npmmirror）；失败时自动回退到 opencode.ai / gh-proxy
 | npm 挂了 / 包下载被截断 | 单一 npm 源不可用 | 自动回退 opencode.ai / gh-proxy / GitHub Releases；也可用 `OPENCODE_DOWNLOAD_SOURCE=github opencode update` 强制指定源 |
 | 下载很慢，会不会一直换源 | 慢不等于坏 | 不会。只有连接/HTTP/截断/解包/校验失败才换；连续 120 秒低于 1KB/s 才视为卡死。总时长默认不限，可用 `OPENCODE_DOWNLOAD_MAX_TIME=秒数` 设置 |
 | 安装时选错语言 / 想切换界面语言 | 语言持久化在配置文件中，并决定来源 profile | 重跑安装器在第一步选择，或执行 `bash install.sh --lang en` / `--lang zh-CN`；也可直接编辑 `~/.config/opencode-termux/config` 中的 `lang=`。临时切换用 `OPENCODE_LANG=en opencode` |
-| 英文模式为什么不用国内镜像 | English profile 按“仅官方源”设计 | 需要 gh-proxy / jsDelivr / npmmirror / 国内 Alpine 镜像时使用中文 profile（`--lang zh-CN`） |
+| 英文模式为什么不用国内镜像 | English profile 面向海外用户，按“仅官方源”设计 | 国内网络用户请使用中文 profile（`--lang zh-CN`），可使用 gh-proxy / jsDelivr / npmmirror / 国内 Alpine 镜像 |
 | V1 的会话历史 | V2 会迁移 V1 数据 | 默认共用 `~/.local/share/opencode`，升级后历史仍在 |
 | 装了以后当前会话仍提示 `opencode: command not found` | 当前 shell 还没读到新的 `.bashrc`（仅切后台不算新会话） | 正常安装已建 `$PREFIX/bin/opencode` 软链，应立即可用；否则 `exec $SHELL -l` 或新开会话，也可 `bash install.sh` 重跑补上链接 |
 | 拒绝存储权限后安装失败 / `opencode` 启动失败 | 存储权限是硬性前提，`/sdcard/.oc-resolv` 读不到 | 先执行 `termux-setup-storage` 并允许权限，再重跑安装或启动 |

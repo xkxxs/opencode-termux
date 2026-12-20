@@ -1,5 +1,7 @@
 # 安全说明
 
+[English](../en/SECURITY.md) | **简体中文**
+
 本文说明 opencode-termux 的威胁模型、已知风险和降低风险的建议。
 实现细节见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
@@ -13,7 +15,8 @@
 - 写 `/sdcard/.oc-resolv`（musl loader 实际读取的 DNS 配置）
 - 向 `~/.bashrc` / `~/.zshrc` 幂等追加 PATH
 
-安装器不会修改系统分区，不需要 root，也不会静默安装其他软件。
+安装器不会修改系统分区，不需要 root，也不会静默安装其他软件。语言配置写在 `~/.config/opencode-termux/config`，
+语言包写到 `~/.local/opencode/locales/`；`dns53/` 与标记文件写入 `~/.local/opencode/`。
 
 ## 威胁模型
 
@@ -72,11 +75,11 @@ OPENCODE_AUTO_UPDATE_INSTALLER=1 opencode
 
 ## 权限建议
 
-- 只从本仓库 README 或 Release 中给出的地址安装。
-- 不确定时先下载 `install.sh`，检查后再运行：
+- 只从本仓库 README 或 Release 中给出的地址安装；英文 profile 仅从 GitHub 官方 raw 获取安装脚本，中文 profile 可使用 gh-proxy / jsDelivr 镜像。
+- 不确定时先下载 `install.sh`，检查后再运行（官方直连示例；中文镜像可换 gh-proxy 前缀）：
 
   ```bash
-  curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/opencode-termux/main/install.sh -o install.sh
+  curl -fsSL https://raw.githubusercontent.com/xkxxs/opencode-termux/main/install.sh -o install.sh
   less install.sh
   bash install.sh
   ```
@@ -92,7 +95,7 @@ OPENCODE_AUTO_UPDATE_INSTALLER=1 opencode
 | npm tarball | registry 的 `dist.integrity`（SHA-512） | registry 元数据本身被篡改 |
 | GitHub / opencode.ai tar.gz | opencode.ai API 的 SHA-256，跨源校验；退回 GitHub asset digest 或 `SHA256SUMS` | opencode.ai API 与镜像同时被改（需签名才能防） |
 | Alpine `.apk` | 多镜像取两份比对 | 所有镜像一致被改 |
-| 安装脚本 / dns53 | gh-proxy、jsDelivr、raw 交叉比对 | 所有副本一致被改，或改内容同时抬版本 |
+| 安装脚本 / dns53 | 中文 profile: gh-proxy、jsDelivr、raw 交叉比对；英文 profile: 官方 GitHub raw 单源（无交叉比对） | 所有副本一致被改，或改内容同时抬版本；英文 profile 依赖 GitHub 官方源 |
 | 一行安装命令 | 无 | 首次执行无法校验 |
 
 要彻底解决“所有镜像一致被改”的问题，需要维护者用私钥对发布文件签名，并在安装器中内置公钥。

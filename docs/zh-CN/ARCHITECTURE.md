@@ -1,10 +1,13 @@
 # 架构与实现细节
 
+[English](../en/ARCHITECTURE.md) | **简体中文**
+
 本文说明 opencode-termux 的运行原理、安装流程、更新与回滚机制、DNS 处理方式。
-面向想了解实现、排障或参与开发的读者。只想安装使用请看 [README](../README.md)。
+面向想了解实现、排障或参与开发的读者。只想安装使用请看 [README](../../README.zh-CN.md)。
 
 ## 目录
 
+- [多语言与来源 profile](#多语言与来源-profile)
 - [整体思路](#整体思路)
 - [组件构成](#组件构成)
 - [私有 loader 与 DNS 路径](#私有-loader-与-dns-路径)
@@ -18,6 +21,24 @@
 - [历史会话](#历史会话)
 - [V1 → V2](#v1--v2)
 - [已知限制](#已知限制)
+
+## 多语言与来源 profile
+
+界面语言优先级：`--lang` > `OPENCODE_LANG` > `~/.config/opencode-termux/config`（`lang=en|zh-CN`，遵循 `XDG_CONFIG_HOME`）> `LC_ALL`/`LC_MESSAGES`/`LANG` > English。
+交互安装第一步询问 English / 中文；`--lang` 和交互选择写入配置文件。语言包源文件在 `locales/en.sh`、`locales/zh-CN.sh`，
+由 `tools/build-locales.sh` 嵌入 `install.sh`；安装时写出到 `~/.local/opencode/locales/` 供 wrapper 使用。
+
+**语言决定下载来源 profile**：
+
+| 内容 | English (`official`) | 中文 (`china`) |
+|---|---|---|
+| 安装脚本 / dns53 / self-update | GitHub raw 官方源单一路径 | gh-proxy / jsDelivr / raw 并行 + 交叉比对 |
+| OpenCode 包 | npm 仅 `registry.npmjs.org`；opencode.ai / GitHub Releases 直连；不生成 npmmirror / gh-proxy 备选 | npm 跟随本机 registry（可 npmmirror）+ npmmirror/npmjs 双向切换；opencode.ai → gh-proxy → GitHub |
+| Termux apt 源 | 跳过 `fix_mirror`（保持现有/官方配置） | 多镜像测速 + 实测 `.deb` 后切换 |
+| Alpine 运行库 | 仅 `dl-cdn.alpinelinux.org` | 清华 / 阿里云 / 中科大 / 官方多镜像交叉校验 |
+| DNS 探测（dns53 / check_dns） | `1.1.1.1` / `8.8.8.8` / `9.9.9.9` 等；探测 `example.com` / `www.wikipedia.org` | `223.5.5.5` / `119.29.29.29` / `114.114.114.114` 等；探测 `www.qq.com` / `www.taobao.com` |
+
+English profile 不访问任何第三方镜像（gh-proxy / jsDelivr / npmmirror / 国内 Alpine 源）。
 
 ## 整体思路
 
@@ -44,8 +65,9 @@ Termux 默认是 Bionic libc，没有 musl 运行环境，所以不能直接跑�
 | `libstdc++.so.6` + `libgcc_s.so.1` | Alpine latest-stable 包 | 由 wrapper 用 `LD_LIBRARY_PATH=$PREFIX/lib/musl` 提供，**不写 rpath** |
 | DNS | `dns53/` 独立组件 + `/sdcard/.oc-resolv` | Android 无 `/etc/resolv.conf`，musl 回退 `127.0.0.1:53` 无人监听 → 超时 |
 
-**下载源顺序**：默认 `npm → opencode.ai → gh-proxy → GitHub Releases 直连`，
-可用 `OPENCODE_DOWNLOAD_SOURCE=npm|opencode|ghproxy|github` 固定单一源。
+**下载源顺序**：中文 profile 默认 `npm → opencode.ai → gh-proxy → GitHub Releases 直连`；
+英文 profile 默认 `npm(npmjs.org) → opencode.ai → GitHub Releases 直连`（不使用 gh-proxy）。
+可用 `OPENCODE_DOWNLOAD_SOURCE=npm|opencode|ghproxy|github` 固定单一源（英文 profile 下 `ghproxy` 无可用源，会报错）。
 npm 用 `npm view ... dist.tarball` 解析真实 URL（**跟随你配置的 registry**，比如配了
 npmmirror 就直接走它）；失败后回退到同一版本的 tar.gz。
 
@@ -87,7 +109,7 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 | OpenCode 包（npm tarball） | 对照 registry 元数据里的 `dist.integrity` 算 SHA-512，不符就换源；**取不到校验值就不下载** |
 | OpenCode 包（GitHub / opencode.ai tar.gz） | 用 opencode.ai API 给出的 SHA-256 校验；API 不可用时退回 GitHub asset digest 或同版本 `SHA256SUMS`；都拿不到就跳过该源 |
 | musl 运行库（Alpine `.apk`） | 多个 Alpine 镜像各取一份，至少两份内容相同才采用；各不相同就放弃 |
-| 安装脚本、dns53 组件（gh-proxy / jsDelivr / raw） | 三路**并行**拉取（单次总时限 25 秒；gh-proxy 加时间戳绕过缓存），各镜像的副本放在一起比对：版本号相同的副本内容必须一致，否则拒绝执行；版本号不同（jsDelivr 缓存滞后）则取版本最高的那份 |
+| 安装脚本、dns53 组件（中文 profile: gh-proxy / jsDelivr / raw；英文 profile: raw 官方源） | 中文 profile 三路**并行**拉取（单次总时限 25 秒；gh-proxy 加时间戳绕过缓存），各镜像的副本放在一起比对：版本号相同的副本内容必须一致，否则拒绝执行；版本号不同（jsDelivr 缓存滞后）则取版本最高的那份。英文 profile 只用 GitHub raw，无镜像交叉比对 |
 
 只有一份副本可比对时（其余镜像不可达或缓存滞后）会提示“只有一份可用副本……跳过交叉比对”，照常继续。
 
@@ -172,8 +194,7 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
   更新: opencode self-update  (本次仍用当前版本启动)
 ```
 
-`opencode self-update` 会从 gh-proxy → jsDelivr → raw 各取一份安装脚本，交叉比对（见[下载与校验策略](#下载与校验策略)）后以 `--yes`
-非交互方式运行（跳过 `pkg upgrade`、镜像切换和存储权限弹窗），装完重新启动生效。
+`opencode self-update` 在中文 profile 下从 gh-proxy → jsDelivr → raw 各取一份安装脚本，交叉比对（见[下载与校验策略](#下载与校验策略)）；英文 profile 只从 GitHub raw 获取。随后以 `--yes` 非交互方式运行（跳过 `pkg upgrade`、镜像切换和存储权限弹窗），装完重新启动生效。
 
 默认**不会**自动执行远程脚本。确实想全自动，可设置：
 
@@ -361,7 +382,7 @@ opencode --continue         # 同 -c
 
 ## 已知限制
 
-- **磁盘占用**：保留当前版、上一版和原件，约 800MB。
+- **磁盘占用**：保留当前版和上一版，默认约 530MB（关闭回滚备份后约 265MB）；不再保留未打补丁的原件。
 - **共享存储依赖**：DNS 方案需要 `/sdcard` 可写，存储权限是硬性前提；未授权则拒绝安装/启动。
 - **监听 0.0.0.0**：opencode v2.4.6 在 Termux 上会因 `getifaddrs` 失败误报端口占用，
   需改用局域网 IP（见[后台服务](#监听-0000-会启动失败)）。

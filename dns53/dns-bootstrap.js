@@ -1,23 +1,99 @@
 #!/usr/bin/env node
-// dns-bootstrap — 无 root 环境下的 DNS 自动校验器
-// 背景: musl 程序 (codex/opencode) 解析器读不到 /etc/resolv.conf (Android 没有),
-//       会回退到 127.0.0.1:53, 那里没人监听 → 每次解析都等超时。
-//       本脚本实际探测当前网络 → 逐个实测公网 DNS 应答质量
-//       (SERVFAIL/空应答/CNAME-only 全判废) → 只把"实测通过"的写进 resolv.conf。
-//       网络被拦截时给出明确报错, 不再静默卡 5 秒。
-// 用法:
-//   node dns-bootstrap.js            # 单次校验并重写 resolv.conf (wrapper 启动前用)
-//   node dns-bootstrap.js --daemon   # 常驻: 每 60s 重测重写 (开机/打开终端时拉起)
+// dns-bootstrap — DNS validator/repair without root
+// Background: musl programs (codex/opencode) cannot read /etc/resolv.conf on Android
+//       (the file does not exist), so they fall back to 127.0.0.1:53 where nothing
+//       listens → every lookup times out. This script probes the current network →
+//       tests public DNS servers → writes only "actually working" ones to resolv.conf.
+// Language/source profile follows --lang > OPENCODE_LANG > config
+// (~/.config/opencode-termux/config) > LC_ALL/LC_MESSAGES/LANG > English.
+// Usage:
+//   node dns-bootstrap.js            # validate once and rewrite resolv.conf (used by wrapper)
+//   node dns-bootstrap.js --daemon   # daemon: re-test/rewrite every 60s
 const dgram = require('dgram');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const PUBLIC_DNS = ['223.5.5.5', '119.29.29.29', '114.114.114.114', '2400:3200::1', '2402:4e00::'];
-// 测速用域名: 只用来判断"这个 DNS 能不能正常解析", 所以选谁都不影响结果。
-// 故意不选任何 AI 服务的域名 —— 每次启动都会向手机 DNS 和 4 个公共 DNS 各查一遍,
-// 用哪家模型不需要告诉这些解析器。两个域名分属不同公司, 一个被拦不影响判断。
-const PROBE_DOMAINS = ['www.qq.com', 'www.taobao.com'];
+function normalizeLang(v) {
+  if (!v) return null;
+  const s = String(v).trim().toLowerCase();
+  if (s === 'en' || s.startsWith('en-') || s.startsWith('en_')) return 'en';
+  if (s === 'zh' || s.startsWith('zh-') || s.startsWith('zh_')) return 'zh-CN';
+  return null;
+}
+
+function readConfigLang() {
+  try {
+    const base = process.env.XDG_CONFIG_HOME || path.join(process.env.HOME || '', '.config');
+    const text = fs.readFileSync(path.join(base, 'opencode-termux', 'config'), 'utf8');
+    let found = '';
+    for (const line of text.split(/\r?\n/)) {
+      const m = line.match(/^\s*lang\s*=\s*(.+?)\s*$/);
+      if (m) found = m[1];
+    }
+    return found;
+  } catch (_) { return ''; }
+}
+
+function resolveLang() {
+  const args = process.argv.slice(2);
+  let explicit = '';
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--lang' && i + 1 < args.length) { explicit = args[i + 1]; break; }
+    if (args[i].startsWith('--lang=')) { explicit = args[i].slice(7); break; }
+  }
+  const candidates = [
+    explicit,
+    process.env.OPENCODE_LANG,
+    readConfigLang(),
+    process.env.LC_ALL,
+    process.env.LC_MESSAGES,
+    process.env.LANG,
+  ];
+  for (const c of candidates) {
+    const n = normalizeLang(c);
+    if (n) return n;
+  }
+  return 'en';
+}
+
+const LANG = resolveLang();
+const CHINA = LANG === 'zh-CN';
+
+// Region profile: Chinese profile uses domestic public DNS and probe domains;
+// English/global profile uses global public DNS and globally reachable domains.
+const PUBLIC_DNS = CHINA
+  ? ['223.5.5.5', '119.29.29.29', '114.114.114.114', '2400:3200::1', '2402:4e00::']
+  : ['1.1.1.1', '8.8.8.8', '9.9.9.9', '2606:4700:4700::1111', '2001:4860:4860::8888'];
+// Probe domains only measure whether a resolver works; choose neutral domains,
+// deliberately never any AI service domain.
+const PROBE_DOMAINS = CHINA
+  ? ['www.qq.com', 'www.taobao.com']
+  : ['example.com', 'www.wikipedia.org'];
+const FALLBACK_NS = CHINA
+  ? ['223.5.5.5', '119.29.29.29', '2400:3200::1', '2402:4e00::']
+  : ['1.1.1.1', '8.8.8.8', '9.9.9.9', '2606:4700:4700::1111'];
+
+const T = CHINA ? {
+  probeOk: (ip, ms, host) => `探测 ${ip}: 正常 ${ms}ms (通过 ${host})`,
+  probeFail: (ip) => `探测 ${ip}: 失败`,
+  phoneComment: (list) => `# 手机 DNS: ${list}`,
+  autoComment: (iso) => `# 由 dns-bootstrap.js 自动写入 @ ${iso}`,
+  updated: (list) => `resolv.conf 已更新: ${list || '无 (回退公共 DNS)'}`,
+  allFailed: '所有上游 DNS 均失败 — 网络 DNS 可能被拦截或不可用',
+  daemon: '守护进程已启动 (每 60s 重测)',
+  error: (msg) => `错误: ${msg}`,
+} : {
+  probeOk: (ip, ms, host) => `probe ${ip}: OK ${ms}ms via ${host}`,
+  probeFail: (ip) => `probe ${ip}: FAILED`,
+  phoneComment: (list) => `# phone dns: ${list}`,
+  autoComment: (iso) => `# auto-written by dns-bootstrap.js @ ${iso}`,
+  updated: (list) => `resolv.conf updated: ${list || 'NONE (fallback public)'}`,
+  allFailed: 'ALL upstreams failed — network DNS likely blocked or unavailable',
+  daemon: 'daemon started (poll every 60s)',
+  error: (msg) => `error: ${msg}`,
+};
+
 const TIMEOUT_MS = 2500;
 const RESOLV = process.env.DNS_RESOLV_CONF ||
   `${process.env.PREFIX || '/data/data/com.termux/files/usr'}/etc/resolv.conf`;
@@ -151,19 +227,19 @@ async function runOnce() {
   const good = results.filter((r) => r.ok).sort((a, b) => a.ms - b.ms);
 
   for (const r of results) {
-    log(`probe ${r.ip}: ${r.ok ? `OK ${r.ms}ms via ${r.host}` : 'FAILED'}`);
+    log(r.ok ? T.probeOk(r.ip, r.ms, r.host) : T.probeFail(r.ip));
   }
 
   const comment = [];
-  if (phone.length) comment.push(`# phone dns: ${phone.join(', ')}`);
+  if (phone.length) comment.push(T.phoneComment(phone.join(', ')));
   const top = good.slice(0, 3);
   const body = top.length
     ? top.map((r) => `nameserver ${r.ip}`).join('\n') + '\n'
-    : 'nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 2400:3200::1\nnameserver 2402:4e00::\n';
+    : FALLBACK_NS.map((ip) => `nameserver ${ip}`).join('\n') + '\n';
 
   fs.mkdirSync(path.dirname(RESOLV), { recursive: true });
-  fs.writeFileSync(RESOLV, `${comment.join('\n')}\n# auto-written by dns-bootstrap.js @ ${new Date().toISOString()}\n${body}`);
-  log(`resolv.conf updated: ${top.map((r) => r.ip).join(', ') || 'NONE (fallback public)'}`);
+  fs.writeFileSync(RESOLV, `${comment.join('\n')}\n${T.autoComment(new Date().toISOString())}\n${body}`);
+  log(T.updated(top.map((r) => r.ip).join(', ')));
 
   return good.length;
 }
@@ -173,15 +249,15 @@ async function main() {
   const doOnce = async () => {
     try {
       const n = await runOnce();
-      if (n === 0) log('ALL upstreams failed — network DNS likely blocked');
+      if (n === 0) log(T.allFailed);
     } catch (e) {
-      log(`error: ${e.message}`);
+      log(T.error(e.message));
       process.exitCode = 1;
     }
   };
   if (daemon) {
     await doOnce();
-    log('daemon started (poll every 60s)');
+    log(T.daemon);
     setInterval(() => { doOnce(); }, 60000);
   } else {
     await doOnce();

@@ -1,8 +1,12 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# dns53 独立组件安装器 (仅无 root 的 dns-bootstrap 方案)
+# dns53 standalone component installer (rootless dns-bootstrap only)
 #
-# 安装目录: ${XDG_DATA_HOME:-$HOME/.local/share}/dns53
-# 该目录不属于任何 agent, 删除/重装 ~/.codex、~/.config/opencode 等不会影响它。
+# Install dir: ${XDG_DATA_HOME:-$HOME/.local/share}/dns53
+# Independent of any agent directory: removing/reinstalling ~/.codex, ~/.config/opencode
+# etc. does not touch it.
+#
+# Language/source profile: --lang > OPENCODE_LANG > config
+# (~/.config/opencode-termux/config) > LC_ALL/LC_MESSAGES/LANG > English.
 #
 # 用法:
 #   bash install.sh              安装/升级并写一次 resolv.conf
@@ -17,18 +21,85 @@ LOG_DIR="$DNS_DIR/logs"
 SRC_VER="$(cat "$SELF_DIR/VERSION" 2>/dev/null || echo 0)"
 FILES=(install.sh VERSION dns-bootstrap.js dnsq.js check_dns.sh)
 
+normalize_lang() {
+    case "${1:-}" in
+        en|en-*|en_*|EN|EN-*|EN_*) printf 'en' ;;
+        zh|zh-*|zh_*|ZH|ZH-*|ZH_*) printf 'zh-CN' ;;
+        *) return 1 ;;
+    esac
+}
+read_config_lang() {
+    local f="${XDG_CONFIG_HOME:-$HOME/.config}/opencode-termux/config" v=""
+    [ -f "$f" ] || return 1
+    v="$(sed -n 's/^[[:space:]]*lang[[:space:]]*=[[:space:]]*//p' "$f" 2>/dev/null | tail -n1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+    [ -n "$v" ] || return 1
+    normalize_lang "$v"
+}
+resolve_lang() {
+    local explicit="${1:-}" v=""
+    if [ -n "$explicit" ]; then
+        normalize_lang "$explicit" && return 0
+        return 1
+    fi
+    for v in "${OPENCODE_LANG:-}" "$(read_config_lang 2>/dev/null || true)" "${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANG:-}"; do
+        [ -n "$v" ] || continue
+        if v="$(normalize_lang "$v")"; then printf '%s' "$v"; return 0; fi
+    done
+    printf 'en'
+}
+LANG_CODE="$(resolve_lang "")"
+
+say() {
+    local key="$1"; shift
+    local fmt=""
+    if [ "$LANG_CODE" = "zh-CN" ]; then
+        case "$key" in
+            HIGHER_VER) fmt='已安装 %s 高于当前载荷 %s, 保留现有文件 (--force 可强制覆盖)' ;;
+            MISSING_FILE) fmt='组件载荷不完整: 缺少 %s' ;;
+            STATUS_DIR) fmt='目录: %s' ;;
+            STATUS_VERSION) fmt='版本: %s' ;;
+            STATUS_MODE) fmt='模式: dns-bootstrap (无 root)' ;;
+            STATUS_LOG) fmt='日志: %s' ;;
+            NOT_INSTALLED) fmt='未安装' ;;
+            UNINSTALLED) fmt='已卸载 dns53 (agent 目录未改动)' ;;
+            BOOTSTRAP_WARN) fmt='dns-bootstrap 失败 (可稍后重试)' ;;
+            READY) fmt='dns53 组件已就绪: %s (版本 %s)' ;;
+            USAGE) fmt='用法: bash install.sh [--force|--status|--uninstall]' ;;
+            BAD_LANG) fmt='不支持的语言: %s' ;;
+        esac
+    else
+        case "$key" in
+            HIGHER_VER) fmt='Installed %s is newer than payload %s; keeping existing files (use --force to override)' ;;
+            MISSING_FILE) fmt='incomplete component payload: missing %s' ;;
+            STATUS_DIR) fmt='Directory: %s' ;;
+            STATUS_VERSION) fmt='Version: %s' ;;
+            STATUS_MODE) fmt='Mode: dns-bootstrap (no root)' ;;
+            STATUS_LOG) fmt='Logs: %s' ;;
+            NOT_INSTALLED) fmt='not installed' ;;
+            UNINSTALLED) fmt='dns53 uninstalled (agent directories untouched)' ;;
+            BOOTSTRAP_WARN) fmt='dns-bootstrap failed (retry later)' ;;
+            READY) fmt='dns53 component ready: %s (version %s)' ;;
+            USAGE) fmt='usage: bash install.sh [--force|--status|--uninstall]' ;;
+            BAD_LANG) fmt='unsupported language: %s' ;;
+        esac
+    fi
+    [ -n "$fmt" ] || fmt="$key"
+    # shellcheck disable=SC2059
+    printf "$fmt" "$@"
+}
+
 info() { printf '\033[36m▸ %s\033[0m\n' "$*"; }
 ok()   { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 warn() { printf '\033[33m! %s\033[0m\n' "$*"; }
 fail() { printf '\033[31m✗ %s\033[0m\n' "$*"; exit 1; }
 
-# $1 是否比 $2 新 (按版本号排序)
+# $1 newer than $2? (version sort)
 ver_gt() {
     [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
 }
 
-# bash + zsh 的 rc 文件 (zsh 不读 ~/.bashrc)
-# 新版本不再写自启钩子; 这里只用于清理旧版本留下的 dns53 常驻块。
+# bash + zsh rc files (zsh does not read ~/.bashrc)
+# New versions no longer write autostart hooks; used only to clean old dns53 blocks.
 shell_rcs() {
     printf '%s\n' "$HOME/.bashrc"
     if [ "$(basename "${SHELL:-bash}")" = "zsh" ] \
@@ -38,7 +109,7 @@ shell_rcs() {
     fi
 }
 
-# 删除某个 rc 里的钩子 (旧的无标记块 + 新的 marker 块), 其余内容原样保留
+# Remove old hook blocks from an rc file, preserving everything else.
 strip_rc() {
     local rc="$1"
     [ -f "$rc" ] || return 0
@@ -57,7 +128,7 @@ strip_all_rcs() {
     while IFS= read -r rc; do strip_rc "$rc"; done < <(shell_rcs)
 }
 
-# 清理旧安装位置 (旧版把 dns53 放在 ~/.local/bin 和 ~/.codex)
+# Clean legacy install locations (~/.local/bin and ~/.codex)
 migrate_legacy() {
     rm -f "$HOME/.local/bin/dns53.js" "$HOME/.local/bin/dns-bootstrap.js" \
           "$HOME/.local/bin/dnsq.js" "$HOME/.local/bin/dns53-aaaa" \
@@ -71,21 +142,21 @@ install_files() {
     installed_ver="$(cat "$DNS_DIR/VERSION" 2>/dev/null || echo "")"
 
     if [ "$SELF_DIR" = "$DNS_DIR" ]; then
-        : # 已在目标目录, 只补权限
+        : # already in target dir; just fix permissions
     elif [ "$force" != "1" ] && [ -n "$installed_ver" ] && ver_gt "$installed_ver" "$SRC_VER"; then
-        warn "已安装 $installed_ver 高于当前载荷 $SRC_VER, 保留现有文件 (--force 可强制覆盖)"
+        warn "$(say HIGHER_VER "$installed_ver" "$SRC_VER")"
         SRC_VER="$installed_ver"
         return 0
     else
         for f in "${FILES[@]}"; do
-            [ -f "$SELF_DIR/$f" ] || fail "组件载荷不完整: 缺少 $f"
+            [ -f "$SELF_DIR/$f" ] || fail "$(say MISSING_FILE "$f")"
             cp -f "$SELF_DIR/$f" "$DNS_DIR/$f"
         done
     fi
 
     chmod 700 "$DNS_DIR"/*.js "$DNS_DIR/install.sh" "$DNS_DIR/check_dns.sh"
 
-    # 2.3.0 起删除 root 常驻方案; 升级时清掉旧文件与状态, 避免残留进程/误导诊断
+    # 2.3.0+ removed root daemon mode; clean old files/state on upgrade
     rm -f "$DNS_DIR/root.sh" "$DNS_DIR/dns53.js" "$DNS_DIR/dns53-aaaa" \
           "$DNS_DIR/.root_mode" "$DNS_DIR/.alive"
 
@@ -93,36 +164,55 @@ install_files() {
 }
 
 show_status() {
-    echo "目录: $DNS_DIR"
-    echo "版本: $(cat "$DNS_DIR/VERSION" 2>/dev/null || echo 未安装)"
-    echo "模式: dns-bootstrap (无 root)"
+    local installed_ver
+    installed_ver="$(cat "$DNS_DIR/VERSION" 2>/dev/null || true)"
+    [ -n "$installed_ver" ] || installed_ver="$(say NOT_INSTALLED)"
+    printf '%s\n' "$(say STATUS_DIR "$DNS_DIR")"
+    printf '%s\n' "$(say STATUS_VERSION "$installed_ver")"
+    printf '%s\n' "$(say STATUS_MODE)"
     awk '/^nameserver/{print "nameserver: "$2}' \
         "${PREFIX:-/data/data/com.termux/files/usr}/etc/resolv.conf" 2>/dev/null | head -4 || true
-    echo "日志: $LOG_DIR"
+    printf '%s\n' "$(say STATUS_LOG "$LOG_DIR")"
 }
 
 uninstall() {
     strip_all_rcs
     migrate_legacy
     rm -rf "$DNS_DIR"
-    ok "已卸载 dns53 (agent 目录未改动)"
+    ok "$(say UNINSTALLED)"
 }
 
 activate() {
     migrate_legacy
     strip_all_rcs
-    node "$DNS_DIR/dns-bootstrap.js" || warn "dns-bootstrap 失败 (可稍后重试)"
-    ok "dns53 组件已就绪: $DNS_DIR (版本 $(cat "$DNS_DIR/VERSION" 2>/dev/null || echo '?'))"
+    OPENCODE_LANG="$LANG_CODE" node "$DNS_DIR/dns-bootstrap.js" || warn "$(say BOOTSTRAP_WARN)"
+    ok "$(say READY "$DNS_DIR" "$(cat "$DNS_DIR/VERSION" 2>/dev/null || echo '?')")"
 }
 
 main() {
-    case "${1:-install}" in
+    local action="install" lang_flag=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --lang)
+                shift
+                [ $# -gt 0 ] || fail "$(say USAGE)"
+                lang_flag="$1"
+                shift
+                ;;
+            --lang=*) lang_flag="${1#--lang=}"; shift ;;
+            *) action="$1"; shift ;;
+        esac
+    done
+    if [ -n "$lang_flag" ]; then
+        LANG_CODE="$(resolve_lang "$lang_flag")" || fail "$(say BAD_LANG "$lang_flag")"
+    fi
+    case "$action" in
         --status)    show_status ;;
         --uninstall) uninstall ;;
         --force)     install_files 1; activate ;;
         install|--install) install_files 0; activate ;;
-        *) fail "用法: bash install.sh [--force|--status|--uninstall]" ;;
+        *) fail "$(say USAGE)" ;;
     esac
 }
 
-main "${1:-install}"
+main "$@"

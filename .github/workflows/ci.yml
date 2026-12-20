@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: 语言包同步与占位符检查
+        run: bash tools/build-locales.sh --check
       - name: 语法检查 + ShellCheck
         run: bash tests/lint.sh
       - name: 单元测试

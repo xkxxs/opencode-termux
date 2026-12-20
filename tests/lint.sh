@@ -11,7 +11,7 @@ trap 'rm -rf "$TMP"' EXIT
 rc=0
 bad() { echo "not ok - $*"; rc=1; }
 
-FILES=("$ROOT/install.sh" "$ROOT"/tests/*.sh "$ROOT"/dns53/*.sh)
+FILES=("$ROOT/install.sh" "$ROOT"/tests/*.sh "$ROOT"/dns53/*.sh "$ROOT"/tools/*.sh)
 
 # 安装器里内嵌了两段独立脚本 (heredoc 里), shellcheck 看不到, 先抽出来
 awk '/^    cat > "\$WRAPPER_PATH" << .WRAPPER_EOF.$/{f=1;next} /^WRAPPER_EOF$/{f=0} f' \

@@ -9,6 +9,7 @@
 set -uo pipefail
 # 本机可能已设 OPENCODE_KEEP_LAST_GOOD=0; 测试要固定"默认行为", 由用例自己控制该变量
 unset OPENCODE_KEEP_LAST_GOOD
+unset OPENCODE_LANG LC_ALL LC_MESSAGES
 # 同理, 避免外部环境里的 PTY socket 设置影响 wrapper 默认值测试
 unset OPENCODE_PTY_SOCKET_DIR
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -166,6 +167,8 @@ curl_ok() {   # 假的 npm_dist_meta: $2 = 声称的 integrity
     printf 'http://127.0.0.1:%s/mir/cli.tgz\t%s\n' "$PORT" "$2"
 }
 curl_urls() { echo "http://127.0.0.1:$PORT/mir/cli.tgz"; }
+# 保存真实实现供后面的来源 profile 用例调用 (这两个函数会被替换成本地镜像桩)
+eval "$(declare -f fallback_tarball_urls | sed '1s/fallback_tarball_urls/real_fallback_tarball_urls/')"
 npm_dist_meta() { curl_ok "$@" "sha512-$(sha512_b64 "$SB/mir/cli.tgz")"; }
 fallback_tarball_urls() { curl_urls "$@"; }
 OPENCODE_DOWNLOAD_SOURCE=npm
@@ -390,9 +393,11 @@ unset -f pkg
 dpkg() { return 0; }   # 没有卡住的包: --configure -a 不输出任何东西
 out="$(repair_dpkg)"; [ -z "$out" ] && ok "repair_dpkg: 没有卡住的包时静默" || bad "repair_dpkg 多余输出: $out"
 dpkg() { echo "Setting up resolv-conf (1.3-1) ..."; }
+load_locale zh-CN
 out="$(repair_dpkg 2>&1)"
 grep -q 'Setting up resolv-conf' <<<"$out" && grep -q '已补上' <<<"$out" \
     && ok "repair_dpkg: 补配置并把 dpkg 的输出转述出来" || bad "repair_dpkg 输出: $out"
+load_locale en
 unset -f dpkg
 
 # ---------- 已删除的 proot / root 路径 ----------
@@ -430,6 +435,71 @@ mirror_debs_ok "http://127.0.0.1:$PORT/mirror" \
     && bad "mirror_debs_ok: .deb 取不到仍通过" || ok "mirror_debs_ok: .deb 取不到 → 判废"
 grep -q 'tuna.tsinghua.edu.cn/termux' "$ROOT/install.sh" \
     && bad "清华 Termux 源应已移除 (IPv4 403)" || ok "清华 Termux 源已移除"
+
+# ---------- 多语言 / 持久配置 / 来源 profile ----------
+t "语言包与 install.sh 内嵌块同步" bash "$ROOT/tools/build-locales.sh" --check
+
+load_locale en
+out="$(msg OC_LATEST 1.2.3)"
+[[ "$out" == *"Latest version: 1.2.3"* ]] && ok "load_locale en 输出英文" || bad "en 文案: $out"
+load_locale zh-CN
+out="$(msg OC_LATEST 1.2.3)"
+[[ "$out" == *"最新版本: 1.2.3"* ]] && ok "load_locale zh-CN 输出中文" || bad "zh-CN 文案: $out"
+
+mkdir -p "${CONFIG_FILE%/*}"
+printf 'foo=bar\nlang=zh-CN\nbaz=1\n' >"$CONFIG_FILE"
+[ "$(config_read_lang)" = zh-CN ] && ok "config_read_lang 读取 lang" || bad "config_read_lang: $(config_read_lang)"
+config_write_lang en
+grep -qx 'lang=en' "$CONFIG_FILE" && grep -qx 'foo=bar' "$CONFIG_FILE" && grep -qx 'baz=1' "$CONFIG_FILE" \
+    && ok "config_write_lang 更新 lang 并保留其它配置" || bad "配置写回内容: $(cat "$CONFIG_FILE")"
+rm -f "$CONFIG_FILE"
+[ "$(resolve_lang "")" = en ] && ok "默认语言为 English" || bad "默认语言: $(resolve_lang "")"
+[ "$(OPENCODE_LANG=zh-CN resolve_lang "")" = zh-CN ] && ok "OPENCODE_LANG 覆盖默认/配置" || bad "OPENCODE_LANG"
+[ "$(OPENCODE_LANG=zh-CN resolve_lang en)" = en ] && ok "--lang 优先于 OPENCODE_LANG" || bad "--lang 优先级"
+[ "$(LANG=zh_CN.UTF-8 resolve_lang "")" = zh-CN ] && ok "LC_* / LANG 选中中文" || bad "LANG 解析"
+config_write_lang zh-CN
+[ "$(LANG=en_US.UTF-8 resolve_lang "")" = zh-CN ] && ok "持久配置优先于 LANG" || bad "配置优先级"
+[ "$(OPENCODE_LANG=en resolve_lang "")" = en ] && ok "OPENCODE_LANG 优先于持久配置" || bad "env vs 配置"
+resolve_lang xx >/dev/null 2>&1 && bad "非法语言应失败" || ok "非法语言被拒绝"
+rm -f "$CONFIG_FILE"
+
+[ "$(source_profile_for_lang en)" = official ] && [ "$(source_profile_for_lang zh-CN)" = china ] \
+    && ok "语言映射来源 profile (en=official, zh-CN=china)" || bad "来源 profile 映射"
+
+load_locale en; apply_source_profile
+[ "$SOURCE_PROFILE" = official ] && [ "${#DNS53_RAW_BASES[@]}" = 1 ] && [[ "${DNS53_RAW_BASES[0]}" == https://raw.githubusercontent.com/* ]] \
+    && [ "${#ALPINE_MIRRORS[@]}" = 1 ] && [[ "${ALPINE_MIRRORS[0]}" == https://dl-cdn.alpinelinux.org/* ]] \
+    && ok "English profile: 官方 raw / Alpine 官方源" || bad "English profile URLs"
+out="$(real_fallback_tarball_urls 1.2.3)"
+grep -q '^https://registry.npmjs.org/' <<<"$out" && ! grep -q 'npmmirror' <<<"$out" \
+    && ok "English profile: npm 回退仅 registry.npmjs.org" || bad "English npm URLs: $out"
+LOAD_LOCALE_OUT="$(load_locale zh-CN; apply_source_profile; printf '%s|%s|%s|%s' "$SOURCE_PROFILE" "${#DNS53_RAW_BASES[@]}" "${#ALPINE_MIRRORS[@]}" "$(real_fallback_tarball_urls 1.2.3 | wc -l)")"
+[ "$LOAD_LOCALE_OUT" = "china|3|4|2" ] && ok "中文 profile: 保留多镜像 (gh-proxy/jsDelivr/raw, Alpine 四源, npm 双源)" \
+    || bad "中文 profile: $LOAD_LOCALE_OUT"
+load_locale en; apply_source_profile
+
+# wrapper 的来源 URL 也必须按语言 profile 切换 (重新在子 shell 里 source wrapper)
+out="$(OPENCODE_LANG=en bash -c 'source "$1" >/dev/null 2>&1; printf "%s|%s|%s|%s" "${#SCRIPT_VERSION_URLS[@]}" "${SCRIPT_VERSION_URLS[0]}" "${#INSTALLER_URLS[@]}" "${INSTALLER_URLS[0]}"' _ "$SB/wrapper.sh")"
+[[ "$out" == "1|https://raw.githubusercontent.com/xkxxs/opencode-termux/main/VERSION?t=__TS__|1|https://raw.githubusercontent.com/xkxxs/opencode-termux/main/install.sh?t=__TS__" ]] \
+    && ok "wrapper English profile: VERSION/install 仅 GitHub raw" || bad "wrapper English URLs: $out"
+out="$(OPENCODE_LANG=zh-CN bash -c 'source "$1" >/dev/null 2>&1; printf "%s|%s|%s|%s" "${#SCRIPT_VERSION_URLS[@]}" "${SCRIPT_VERSION_URLS[0]}" "${#INSTALLER_URLS[@]}" "${INSTALLER_URLS[0]}"' _ "$SB/wrapper.sh")"
+[[ "$out" == "3|https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/opencode-termux/main/VERSION?t=__TS__|3|https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/opencode-termux/main/install.sh?t=__TS__" ]] \
+    && ok "wrapper 中文 profile: VERSION/install 三镜像 (gh-proxy 优先)" || bad "wrapper 中文 URLs: $out"
+
+write_locale_catalogs || true
+[ -s "$OPENCODE_DIR/locales/en.sh" ] && [ -s "$OPENCODE_DIR/locales/zh-CN.sh" ] \
+    && ok "write_locale_catalogs 写出 wrapper 语言包" || bad "wrapper 语言包缺失"
+config_write_lang zh-CN
+out="$(bash -c 'source "$1"; msg OC_LATEST 1.2.3' _ "$SB/wrapper.sh" 2>/dev/null)"
+[[ "$out" == *"最新版本: 1.2.3"* ]] && ok "wrapper 按持久配置加载中文语言包" || bad "wrapper 中文输出: $out"
+config_write_lang en
+out="$(bash -c 'source "$1"; msg OC_LATEST 1.2.3' _ "$SB/wrapper.sh" 2>/dev/null)"
+[[ "$out" == *"Latest version: 1.2.3"* ]] && ok "wrapper 按持久配置加载英文语言包" || bad "wrapper 英文输出: $out"
+rm -f "$CONFIG_FILE"
+
+rc=0; out="$(bash "$ROOT/install.sh" --lang xx 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"Unsupported language: xx"* ]] \
+    && ok "--lang 非法值被拒绝并输出英文提示" || bad "--lang 非法值: rc=$rc out=$out"
 
 # ---------- 被 source 时不安装 ----------
 # 这两个脚本能走到这里, 说明 source 它们没有触发安装/启动 (否则早就在这里失败了)

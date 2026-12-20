@@ -1,15 +1,66 @@
 #!/usr/bin/env node
-// dnsq.js — 用原始 UDP 查询域名 A 记录
-// 用法: node dnsq.js <host> [dns-server]
-//   check_dns.sh 会传入 resolv.conf 里的 nameserver; 不传时默认 127.0.0.1:53
+// dnsq.js — raw UDP A-record query helper
+// Usage: node dnsq.js <host> [dns-server]
+//   check_dns.sh passes the nameserver from resolv.conf; default is 127.0.0.1:53
 //
-// 注意: 不能用 require('dns').Resolver({servers}) —— 在 Termux (bionic) 上
-// 它可能忽略自定义 server, 一律交给 netd, 导致 "没有监听也能解析成功" 的假象。
+// Note: do NOT use require('dns').Resolver({servers}) — on Termux (bionic) it may
+// ignore the custom server and always ask netd, creating a false "it resolves" result.
 const dgram = require('dgram');
+const fs = require('fs');
+const path = require('path');
+
+function normalizeLang(v) {
+  if (!v) return null;
+  const s = String(v).trim().toLowerCase();
+  if (s === 'en' || s.startsWith('en-') || s.startsWith('en_')) return 'en';
+  if (s === 'zh' || s.startsWith('zh-') || s.startsWith('zh_')) return 'zh-CN';
+  return null;
+}
+function readConfigLang() {
+  try {
+    const base = process.env.XDG_CONFIG_HOME || path.join(process.env.HOME || '', '.config');
+    const text = fs.readFileSync(path.join(base, 'opencode-termux', 'config'), 'utf8');
+    let found = '';
+    for (const line of text.split(/\r?\n/)) {
+      const m = line.match(/^\s*lang\s*=\s*(.+?)\s*$/);
+      if (m) found = m[1];
+    }
+    return found;
+  } catch (_) { return ''; }
+}
+function resolveLang() {
+  for (const c of [process.env.OPENCODE_LANG, readConfigLang(), process.env.LC_ALL,
+    process.env.LC_MESSAGES, process.env.LANG]) {
+    const n = normalizeLang(c);
+    if (n) return n;
+  }
+  return 'en';
+}
+const ZH = resolveLang() === 'zh-CN';
+const T = ZH ? {
+  usage: '用法: node dnsq.js <host> [server]',
+  timeout: (h, s, ms) => `  ${h} @${s} → ★ 超时 (${ms}ms)`,
+  mismatch: (h, s, ms) => `  ${h} @${s} → ★ 响应不匹配 (${ms}ms)`,
+  error: (h, s, e, ms) => `  ${h} @${s} → ★ ${e} (${ms}ms)`,
+  ok: (h, s, ips, ms) => `  ${h} @${s} → 正常 IPs=[${ips}] (${ms}ms)`,
+  nxdomain: '域名不存在 (NXDOMAIN)',
+  rcode: (r) => `rcode=${r}`,
+  noA: '没有 A 记录',
+} : {
+  usage: 'usage: node dnsq.js <host> [server]',
+  timeout: (h, s, ms) => `  ${h} @${s} → ★ TIMEOUT (${ms}ms)`,
+  mismatch: (h, s, ms) => `  ${h} @${s} → ★ response mismatch (${ms}ms)`,
+  error: (h, s, e, ms) => `  ${h} @${s} → ★ ${e} (${ms}ms)`,
+  ok: (h, s, ips, ms) => `  ${h} @${s} → OK IPs=[${ips}] (${ms}ms)`,
+  nxdomain: 'NXDOMAIN',
+  rcode: (r) => `rcode=${r}`,
+  noA: 'NO-A',
+};
+
 const host = process.argv[2];
 const server = process.argv[3] || '127.0.0.1';
 if (!host) {
-  console.error('usage: node dnsq.js <host> [server]');
+  console.error(T.usage);
   process.exit(2);
 }
 
@@ -52,14 +103,14 @@ function done(line, code) {
 }
 
 const sock = dgram.createSocket(server.includes(':') ? 'udp6' : 'udp4');
-const timer = setTimeout(() => done(`  ${host} @${server} → ★ TIMEOUT (${Date.now() - t0}ms)`, 1), 3000);
+const timer = setTimeout(() => done(T.timeout(host, server, Date.now() - t0), 1), 3000);
 
-sock.on('error', (e) => done(`  ${host} @${server} → ★ ${e.code || e.message} (${Date.now() - t0}ms)`, 1));
+sock.on('error', (e) => done(T.error(host, server, e.code || e.message, Date.now() - t0), 1));
 sock.on('message', (resp) => {
   clearTimeout(timer);
   const ms = Date.now() - t0;
   if (resp.length < 12 || resp.readUInt16BE(0) !== id) {
-    return done(`  ${host} @${server} → ★ 响应不匹配 (${ms}ms)`, 1);
+    return done(T.mismatch(host, server, ms), 1);
   }
   const rcode = resp.readUInt16BE(2) & 0xf;
   const ancount = resp.readUInt16BE(6);
@@ -76,12 +127,12 @@ sock.on('message', (resp) => {
       o += rdlen;
     }
   } catch (_) {}
-  if (ips.length) return done(`  ${host} @${server} → OK IPs=[${ips.join(',')}] (${ms}ms)`, 0);
-  const why = rcode === 3 ? 'NXDOMAIN' : rcode !== 0 ? `rcode=${rcode}` : 'NO-A';
-  done(`  ${host} @${server} → ★ ${why} (${ms}ms)`, 1);
+  if (ips.length) return done(T.ok(host, server, ips.join(','), ms), 0);
+  const why = rcode === 3 ? T.nxdomain : rcode !== 0 ? T.rcode(rcode) : T.noA;
+  done(T.error(host, server, why, ms), 1);
 });
 
 const q = buildQuery();
 sock.send(q, 0, q.length, 53, server, (err) => {
-  if (err) done(`  ${host} @${server} → ★ ${err.code || err.message} (${Date.now() - t0}ms)`, 1);
+  if (err) done(T.error(host, server, err.code || err.message, Date.now() - t0), 1);
 });

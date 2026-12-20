@@ -40,9 +40,23 @@ Requirements: **Termux + aarch64 (ARM64)**. No root, no proot.
 Default disk usage is about **530MB** (current version + one rollback copy, ~265MB each);
 disabling rollback backups reduces it to about 265MB. See [Disk usage](#disk-usage).
 
-> **In mainland China?** Choose 中文 at the language prompt (or pass `--lang zh-CN`) to use the
-> China mirror profile. See [README.zh-CN.md](README.zh-CN.md) for the China mirror one-liners;
-> the official URL above also works.
+<details>
+<summary>In mainland China / can't reach GitHub? Use the China mirrors (中文 profile)</summary>
+
+These commands pass `--lang zh-CN`, which selects the 中文 UI and the China mirror profile
+(gh-proxy / jsDelivr / npmmirror and other China-accessible mirrors). You can also run the
+official command above and choose `2` / 中文 at the first prompt.
+
+```bash
+# Recommended in mainland China: gh-proxy (cached for a few minutes)
+bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/opencode-termux/main/install.sh) --lang zh-CN
+
+# Alternative: jsDelivr CDN (~12h cache; new commits may be delayed)
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xkxxs/opencode-termux@main/install.sh) --lang zh-CN
+```
+
+See [README.zh-CN.md](README.zh-CN.md) for the Chinese-language guide.
+</details>
 
 ## Screenshots
 
@@ -143,7 +157,7 @@ English profile uses official GitHub raw only:
 bash <(curl -fsSL https://raw.githubusercontent.com/xkxxs/opencode-termux/main/install.sh)
 ```
 
-For Chinese profile mirrors see [README.zh-CN.md](README.zh-CN.md), or use the official URL with `--lang zh-CN`.
+For China mirror commands, see the China section under [Install in 30 seconds](#install-in-30-seconds) or [README.zh-CN.md](README.zh-CN.md).
 
 > **Available immediately in the current session:** the installer creates `$PREFIX/bin/opencode`
 > pointing to `~/.local/bin/opencode` (persistent symlink). If the command is still not found,

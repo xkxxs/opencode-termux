@@ -466,6 +466,17 @@ rm -f "$CONFIG_FILE"
 [ "$(source_profile_for_lang en)" = official ] && [ "$(source_profile_for_lang zh-CN)" = china ] \
     && ok "语言映射来源 profile (en=official, zh-CN=china)" || bad "来源 profile 映射"
 
+# 交互语言提示不能在 $(prompt_language) 中被吞掉 (提示走 stderr, stdout 只返回语言代码)
+if command -v script >/dev/null 2>&1; then
+    # 先等子 shell 起好, 输入后再保持 pty 打开一段时间, 否则 script 可能在子进程输出前就因 stdin EOF 退出 (竞态)
+    prompt_out="$({ sleep 1; printf '2\n'; sleep 2; } | TEST_ROOT="$ROOT" script -qec 'source "$TEST_ROOT/install.sh" >/dev/null 2>&1; chosen="$(prompt_language)"; printf "CHOSEN=[%s]\n" "$chosen"' /dev/null 2>/dev/null | tr -d '\r')"
+    chosen_line="$(printf '%s\n' "$prompt_out" | sed -n 's/^CHOSEN=\[\(.*\)\]$/\1/p' | tail -1)"
+    [ "$chosen_line" = zh-CN ] && grep -q 'Select language / 选择语言' <<<"$prompt_out" \
+        && ok "交互语言提示可见且选中值不被提示文本污染" || bad "交互语言提示/选值: $prompt_out"
+else
+    ok "交互语言提示 (无 script 命令, 跳过 pty 测试)"
+fi
+
 load_locale en; apply_source_profile
 [ "$SOURCE_PROFILE" = official ] && [ "${#DNS53_RAW_BASES[@]}" = 1 ] && [[ "${DNS53_RAW_BASES[0]}" == https://raw.githubusercontent.com/* ]] \
     && [ "${#ALPINE_MIRRORS[@]}" = 1 ] && [[ "${ALPINE_MIRRORS[0]}" == https://dl-cdn.alpinelinux.org/* ]] \

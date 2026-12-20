@@ -453,7 +453,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
@@ -2810,7 +2810,8 @@ prompt_language() {
     local def ans=""
     def="$(resolve_lang)"
     if ! { : </dev/tty; } 2>/dev/null; then return 1; fi
-    printf 'Select language / 选择语言: [1] English  [2] 中文 [Enter=%s]: ' "$def"
+    # 提示必须写到 stderr: 本函数在 $(...) 里调用, stdout 要留给选中的语言代码。
+    printf 'Select language / 选择语言: [1] English  [2] 中文 [Enter=%s]: ' "$def" >&2
     { read -r ans </dev/tty; } 2>/dev/null || return 1
     case "$ans" in
         2|zh|zh-CN|中文) printf 'zh-CN' ;;

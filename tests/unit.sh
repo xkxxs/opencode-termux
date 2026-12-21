@@ -9,6 +9,7 @@
 set -uo pipefail
 # 本机可能已设 OPENCODE_KEEP_LAST_GOOD=0; 测试要固定"默认行为", 由用例自己控制该变量
 unset OPENCODE_KEEP_LAST_GOOD
+unset OPENCODE_NO_AUTO_UPDATE
 unset OPENCODE_LANG LC_ALL LC_MESSAGES
 # 同理, 避免外部环境里的 PTY socket 设置影响 wrapper 默认值测试
 unset OPENCODE_PTY_SOCKET_DIR
@@ -59,7 +60,7 @@ if [ -f "$REAL_CERT" ]; then export SSL_CERT_FILE="$REAL_CERT"; else unset SSL_C
 # wrapper 是安装器里内嵌的一段独立脚本, 有一批函数两边各有一份。两份一旦悄悄走样,
 # 就会出现"安装时一个行为、更新时另一个行为"。这里逐个比对函数体。
 fn_body() { awk -v f="$2" '$0 ~ "^"f"\\(\\) \\{$" {on=1} on {print} on && /^\}$/ {exit}' "$1"; }
-for f in keep_last_good backup_last_good sha512_b64 verify_integrity sha256_of verify_sha256 \
+for f in keep_last_good auto_update_enabled backup_last_good sha512_b64 verify_integrity sha256_of verify_sha256 \
          api_artifacts_json api_artifacts_query github_latest_version github_asset_sha256 \
          curl_fetch download_one download_opencode_pkg \
          npm_dist_meta pick_consistent_copy fallback_tarball_urls oc_latest_version; do
@@ -346,6 +347,21 @@ backup_last_good
 [ ! -e "$B/opencode.last-good" ] \
     && ok "配置为不保留时, backup_last_good 不写备份并清掉旧副本" || bad "仍生成 last-good"
 rm -f "$B/.keep-last-good"
+
+# 安装时交互选择的自动更新开关写在 .auto-update, 启动检查时照此执行; 环境变量优先于文件
+printf '0\n' >"$B/.auto-update"
+! auto_update_enabled && ok "auto_update_enabled: .auto-update=0 → 关闭" || bad "自动更新配置文件 0 未生效"
+OPENCODE_NO_AUTO_UPDATE=0 auto_update_enabled \
+    && ok "auto_update_enabled: 环境变量 0 覆盖文件 0" || bad "环境变量未覆盖自动更新配置"
+printf '1\n' >"$B/.auto-update"
+auto_update_enabled && ok "auto_update_enabled: .auto-update=1 → 开启" || bad "自动更新配置文件 1 未生效"
+OPENCODE_NO_AUTO_UPDATE=1 auto_update_enabled \
+    && bad "环境变量 1 应关闭自动更新" || ok "auto_update_enabled: 环境变量 1 关闭自动更新"
+rm -f "$B/.auto-update"
+NONINTERACTIVE=1 ask_auto_update
+[ ! -e "$B/.auto-update" ] && ok "ask_auto_update: 非交互模式不写配置" || bad "非交互模式写了 .auto-update"
+OPENCODE_NO_AUTO_UPDATE=1 ask_auto_update >/dev/null 2>&1
+[ ! -e "$B/.auto-update" ] && ok "ask_auto_update: 环境变量已指定时不写配置" || bad "环境变量已指定仍写 .auto-update"
 
 # ---------- 依赖: Web 控制台创建 git 仓库需要 git ----------
 fake="$SB/fakebin-nogit"; mkdir -p "$fake"

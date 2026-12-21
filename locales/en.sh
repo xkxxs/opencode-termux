@@ -123,6 +123,12 @@ LC=(
   [KEEP_OFF]='Rollback backup disabled (opencode --rollback unavailable)'
   [KEEP_ON]='Rollback backup enabled (keeping previous version)'
   [KEEP_WRITE_FAIL]='Failed to write %s; using environment variable/default for this run'
+  [AUTO_ENV_FOLLOW]='Auto-update: following OPENCODE_NO_AUTO_UPDATE=%s'
+  [AUTO_EXPLAIN]='At startup, opencode checks for a newer version and updates itself automatically (and notifies about installer script updates). Disable this if you prefer updating manually with opencode update / opencode self-update.'
+  [AUTO_PROMPT]='Enable automatic opencode updates at startup? %s: '
+  [AUTO_OFF]='Auto-update disabled (manual opencode update still works)'
+  [AUTO_ON]='Auto-update enabled (startup check, once every 24h by default)'
+  [AUTO_WRITE_FAIL]='Failed to write %s; auto-update setting not saved'
   [BANNER]='opencode-termux installer v%s — Termux aarch64 only'
   [LANG_SET]='Language: %s'
   [LOCALE_WRITE_FAIL]='Could not write locale catalogs under %s; wrapper messages may be unavailable'
@@ -139,7 +145,7 @@ LC=(
     opencode self-update      update the installer script itself (prompts when newer)
     opencode-shared serve --service &   start shared service
     opencode-shared run ...   run via shared service (without --standalone)
-    Startup check runs once every 24h; OPENCODE_UPDATE_CHECK_INTERVAL=0 checks every time
+    Startup check runs once every 24h (auto-update can be disabled at install); OPENCODE_UPDATE_CHECK_INTERVAL=0 checks every time
     Rerun this script to update (bash <(curl -fsSL …/install.sh))
     Rerun with --uninstall    uninstall
 

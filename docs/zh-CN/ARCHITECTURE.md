@@ -124,6 +124,7 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 | 环境检查 | 仅支持 Termux + aarch64 |
 | 修复 dpkg | 把之前卡在“已解包未配置”的软件包补配置完；没有则什么都不做 |
 | 存储权限 | `termux-setup-storage` 两阶段请求（已在则跳过）；未授权直接退出安装 |
+| 交互选项 | 询问是否保留回滚备份（默认保留）与是否开启 opencode 启动时自动更新（默认开启），答案分别写入 `~/.local/opencode/.keep-last-good` 与 `~/.local/opencode/.auto-update` |
 | 换源与升级 | 仅交互模式。中文 profile 会先询问是否切换 Termux 软件镜像源（默认 `Y`；选 `n` 保持当前源）。确认切换后探测各 Termux 镜像的新鲜度与速度，并实测 `.deb` 可下载（索引正常但 pool 403/404 的源会被跳过；清华 Termux 源因 IPv4 全站 403 已移除），按速度顺序尝试直到装包可用；English profile 跳过镜像切换。然后 `pkg upgrade` 升级全部软件包（都带上“保留现有配置文件”的 dpkg 选项，不会停下来提问） |
 | 依赖安装 | `pkg install patchelf nodejs-lts curl git`（不需要 sudo，也不需要 proot）；装完会实际跑一次 `patchelf --version` / `node --version`，若因系统运行库过旧无法启动则自动补一次 `pkg upgrade`；`git` 供 Web 控制台创建 git 仓库使用 |
 | musl 运行库 | 从 Alpine 获取 ld-musl + libstdc++ + libgcc（已存在则跳过） |
@@ -142,6 +143,11 @@ $PREFIX/etc/resolv.conf  ──同步──▶  /sdcard/.oc-resolv  ◀──读
 只等 1 小时再试，既不会每次启动都卡，也不会因为一次离线就白等一整天。
 想立即检查用 `OPENCODE_UPDATE_CHECK_INTERVAL=0 opencode`（或直接 `opencode update`），
 完全关闭用 `OPENCODE_NO_AUTO_UPDATE=1 opencode`。
+
+交互安装时还会问一次「是否开启 opencode 启动时自动更新?」，选择写入 `~/.local/opencode/.auto-update`，
+之后启动检查一直沿用。优先级：环境变量 `OPENCODE_NO_AUTO_UPDATE`（`1` 关闭，`0` 开启）>
+`.auto-update` > 默认开启。关闭后启动时不检查更新，也不提示安装脚本更新；手动
+`opencode update` / `opencode self-update` 仍可用。
 
 每次更新前会把当前版本保留为 `opencode.last-good`（连同 `.version.last-good`）；
 换入后自动跑 `--version` 和 `run --help` 两道离线检查，

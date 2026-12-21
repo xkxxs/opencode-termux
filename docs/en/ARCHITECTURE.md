@@ -130,6 +130,7 @@ matters, download it first, confirm the source is trustworthy, then run it.
 | Environment check | Termux + aarch64 only |
 | Repair dpkg | Finishes configuring packages previously stuck in "unpacked but not configured"; no-op if none |
 | Storage permission | Two-stage `termux-setup-storage` request (skipped if already writable); exits install if denied |
+| Interactive options | Asks whether to keep a rollback backup (default yes) and whether to enable automatic opencode updates at startup (default yes); answers are stored in `~/.local/opencode/.keep-last-good` and `~/.local/opencode/.auto-update` |
 | Mirror switching and upgrade | Interactive mode only. Chinese profile asks whether to switch Termux package mirrors (default Yes; No keeps current apt sources). When enabled, probes mirror freshness/speed and tests that a `.deb` actually downloads (mirrors with working index but 403/404 pool are skipped; Tsinghua Termux mirror removed due to IPv4-wide 403), tries candidates in speed order until packages work. English profile skips mirror switching. Then `pkg upgrade` runs with dpkg options that keep existing config files (no prompts) |
 | Dependencies | `pkg install patchelf nodejs-lts curl git` (no sudo, no proot); verifies `patchelf --version` / `node --version` actually run and auto-runs `pkg upgrade` once if old system libs prevent startup; `git` is used by the Web console to create git repos |
 | musl runtime | Fetches ld-musl + libstdc++ + libgcc from Alpine (skipped if present) |
@@ -148,6 +149,11 @@ does not reset it; only expiry (or manual `opencode update`) checks again. A suc
 hours; failure (offline etc.) retries after 1 hour, so startup does not stall every time and one offline moment
 does not waste a whole day. To check immediately: `OPENCODE_UPDATE_CHECK_INTERVAL=0 opencode` (or `opencode update`);
 to disable entirely: `OPENCODE_NO_AUTO_UPDATE=1 opencode`.
+
+The interactive installer also asks once "Enable automatic opencode updates at startup?", storing the answer in
+`~/.local/opencode/.auto-update`, which future launches reuse. Priority: `OPENCODE_NO_AUTO_UPDATE` env var
+(`1` disables, `0` enables) > `.auto-update` > default enabled. When disabled, startup skips update checks and
+installer script update notices; manual `opencode update` / `opencode self-update` still work.
 
 Before every update, the current version is kept as `opencode.last-good` (with `.version.last-good`).
 After swapping in, the wrapper runs two offline checks (`--version` and `run --help`); any failure rolls back,

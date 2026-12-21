@@ -34,9 +34,10 @@ Select language / 选择语言: [1] English  [2] 中文 [Enter=en]:
 
 Press Enter to use the saved language or English. The choice is written to
 `~/.config/opencode-termux/config` (respects `XDG_CONFIG_HOME`; format `lang=en` or `lang=zh-CN`).
-Interactive installs also ask whether to keep a rollback backup, and in the Chinese profile ask
-whether to switch Termux package mirrors automatically (default Yes; choose No to keep your
-current apt sources). The English profile skips mirror switching.
+Interactive installs also ask whether to keep a rollback backup, whether to enable automatic
+opencode updates at startup (default Yes), and in the Chinese profile ask whether to switch
+Termux package mirrors automatically (default Yes; choose No to keep your current apt sources).
+The English profile skips mirror switching.
 After installation, `opencode` is immediately available in the current session.
 
 Requirements: **Termux + aarch64 (ARM64)**. No root, no proot.
@@ -203,6 +204,21 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xkxxs/opencode-termux/main/i
 | `bash ~/.local/share/dns53/check_dns.sh` | One-shot DNS diagnostics |
 | `OPENCODE_LANG=en node ~/.local/share/dns53/dnsq.js example.com` | Single-host DNS resolution test |
 
+### Auto-update toggle
+
+The interactive installer asks whether to enable automatic opencode updates at startup (default Yes) and stores the answer in `~/.local/opencode/.auto-update`, which future launches reuse. Priority:
+
+1. Environment variable `OPENCODE_NO_AUTO_UPDATE` (`1` / `true` / `yes` / `on` disables; `0` enables)
+2. `.auto-update` written during install
+3. Default: enabled
+
+When disabled, startup no longer checks for updates or shows installer script update notices; manual `opencode update` and `opencode self-update` still work. To re-enable:
+
+```bash
+rm -f ~/.local/opencode/.auto-update   # restore default: enabled
+# or rerun the installer and choose Yes
+```
+
 ## Download sources and verification
 
 | Download | Strategy |
@@ -223,6 +239,7 @@ Manual source override:
 | `OPENCODE_DOWNLOAD_SOURCE` | `auto` | `auto` / `npm` / `opencode` / `ghproxy` / `github`; `auto` tries npm → opencode.ai → gh-proxy (Chinese only) → GitHub |
 | `OPENCODE_DOWNLOAD_MAX_TIME` | `0` | Total download time limit in seconds; `0` = unlimited, only 1KB/s × 120s stall detection applies |
 | `OPENCODE_KEEP_LAST_GOOD` | `1` | Set to `0` to stop keeping the previous version (saves ~265MB and write cost; disables `--rollback`); always overrides the install-time choice |
+| `OPENCODE_NO_AUTO_UPDATE` | unset | Set to `1` to skip update checks at startup (including installer script update notices); `0` forces it on; always overrides the install-time choice |
 | `OPENCODE_LANG` | unset | `en` or `zh-CN`; overrides config/per-run; wrapper and installer both honor it |
 
 ```bash

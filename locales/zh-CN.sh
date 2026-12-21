@@ -123,6 +123,12 @@ LC=(
   [KEEP_OFF]='已关闭回滚备份 (opencode --rollback 不可用)'
   [KEEP_ON]='已开启回滚备份 (保留上一版)'
   [KEEP_WRITE_FAIL]='写入 %s 失败, 本次仍按环境变量/默认值处理'
+  [AUTO_ENV_FOLLOW]='自动更新: 跟随 OPENCODE_NO_AUTO_UPDATE=%s'
+  [AUTO_EXPLAIN]='启动时自动检查并安装新版 opencode（同时提示安装脚本更新）。不想自动更新可关闭，之后仍可手动执行 opencode update / opencode self-update。'
+  [AUTO_PROMPT]='是否开启 opencode 启动时自动更新? %s: '
+  [AUTO_OFF]='已关闭自动更新 (仍可手动执行 opencode update)'
+  [AUTO_ON]='已开启自动更新 (启动时检查，默认每 24 小时一次)'
+  [AUTO_WRITE_FAIL]='写入 %s 失败, 自动更新设置未保存'
   [BANNER]='opencode-termux 安装脚本 v%s — 仅支持 Termux aarch64'
   [LANG_SET]='语言: %s'
   [LOCALE_WRITE_FAIL]='写入语言包目录 %s 失败, wrapper 提示可能不可用'
@@ -139,7 +145,7 @@ LC=(
     opencode self-update      更新安装脚本自身 (发现新版会提示)
     opencode-shared serve --service &   启动共享服务
     opencode-shared run ...   走共享服务 (不注入 --standalone)
-    启动检查默认 24 小时一次; OPENCODE_UPDATE_CHECK_INTERVAL=0 可每次检查
+    启动检查默认 24 小时一次 (安装时可关闭自动更新); OPENCODE_UPDATE_CHECK_INTERVAL=0 可每次检查
     重跑本脚本即更新           (bash <(curl -fsSL …/install.sh))
     重跑本脚本 --uninstall    卸载
 

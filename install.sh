@@ -160,6 +160,12 @@ LC=(
   [KEEP_OFF]='Rollback backup disabled (opencode --rollback unavailable)'
   [KEEP_ON]='Rollback backup enabled (keeping previous version)'
   [KEEP_WRITE_FAIL]='Failed to write %s; using environment variable/default for this run'
+  [AUTO_ENV_FOLLOW]='Auto-update: following OPENCODE_NO_AUTO_UPDATE=%s'
+  [AUTO_EXPLAIN]='At startup, opencode checks for a newer version and updates itself automatically (and notifies about installer script updates). Disable this if you prefer updating manually with opencode update / opencode self-update.'
+  [AUTO_PROMPT]='Enable automatic opencode updates at startup? %s: '
+  [AUTO_OFF]='Auto-update disabled (manual opencode update still works)'
+  [AUTO_ON]='Auto-update enabled (startup check, once every 24h by default)'
+  [AUTO_WRITE_FAIL]='Failed to write %s; auto-update setting not saved'
   [BANNER]='opencode-termux installer v%s — Termux aarch64 only'
   [LANG_SET]='Language: %s'
   [LOCALE_WRITE_FAIL]='Could not write locale catalogs under %s; wrapper messages may be unavailable'
@@ -176,7 +182,7 @@ LC=(
     opencode self-update      update the installer script itself (prompts when newer)
     opencode-shared serve --service &   start shared service
     opencode-shared run ...   run via shared service (without --standalone)
-    Startup check runs once every 24h; OPENCODE_UPDATE_CHECK_INTERVAL=0 checks every time
+    Startup check runs once every 24h (auto-update can be disabled at install); OPENCODE_UPDATE_CHECK_INTERVAL=0 checks every time
     Rerun this script to update (bash <(curl -fsSL …/install.sh))
     Rerun with --uninstall    uninstall
 
@@ -362,6 +368,12 @@ LC=(
   [KEEP_OFF]='已关闭回滚备份 (opencode --rollback 不可用)'
   [KEEP_ON]='已开启回滚备份 (保留上一版)'
   [KEEP_WRITE_FAIL]='写入 %s 失败, 本次仍按环境变量/默认值处理'
+  [AUTO_ENV_FOLLOW]='自动更新: 跟随 OPENCODE_NO_AUTO_UPDATE=%s'
+  [AUTO_EXPLAIN]='启动时自动检查并安装新版 opencode（同时提示安装脚本更新）。不想自动更新可关闭，之后仍可手动执行 opencode update / opencode self-update。'
+  [AUTO_PROMPT]='是否开启 opencode 启动时自动更新? %s: '
+  [AUTO_OFF]='已关闭自动更新 (仍可手动执行 opencode update)'
+  [AUTO_ON]='已开启自动更新 (启动时检查，默认每 24 小时一次)'
+  [AUTO_WRITE_FAIL]='写入 %s 失败, 自动更新设置未保存'
   [BANNER]='opencode-termux 安装脚本 v%s — 仅支持 Termux aarch64'
   [LANG_SET]='语言: %s'
   [LOCALE_WRITE_FAIL]='写入语言包目录 %s 失败, wrapper 提示可能不可用'
@@ -378,7 +390,7 @@ LC=(
     opencode self-update      更新安装脚本自身 (发现新版会提示)
     opencode-shared serve --service &   启动共享服务
     opencode-shared run ...   走共享服务 (不注入 --standalone)
-    启动检查默认 24 小时一次; OPENCODE_UPDATE_CHECK_INTERVAL=0 可每次检查
+    启动检查默认 24 小时一次 (安装时可关闭自动更新); OPENCODE_UPDATE_CHECK_INTERVAL=0 可每次检查
     重跑本脚本即更新           (bash <(curl -fsSL …/install.sh))
     重跑本脚本 --uninstall    卸载
 
@@ -445,12 +457,14 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.21.1"
+SCRIPT_VERSION="2026.12.21.2"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
 # 安装时交互选择的"是否保留回滚备份", 供 wrapper 更新时读取 (环境变量优先)
 KEEP_FILE="$OPENCODE_DIR/.keep-last-good"
+# 安装时交互选择的"是否开启启动自动更新", 供 wrapper 读取 (OPENCODE_NO_AUTO_UPDATE 优先)
+AUTO_UPDATE_FILE="$OPENCODE_DIR/.auto-update"
 WRAPPER_PATH="$HOME_DIR/.local/bin/opencode"
 # 本脚本所在目录: 有本地仓库时优先使用仓库里的 dns53/ 组件
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
@@ -1510,6 +1524,19 @@ keep_last_good() {
     return 0
 }
 
+# 是否开启启动时自动检查/更新。优先级:
+#   OPENCODE_NO_AUTO_UPDATE 环境变量 > 安装时的选择 ($OPENCODE_DIR/.auto-update) > 默认开启。
+auto_update_enabled() {
+    case "${OPENCODE_NO_AUTO_UPDATE:-}" in
+        1|true|yes|on) return 1 ;;
+        0|false|no|off) return 0 ;;
+    esac
+    case "$(cat "$OPENCODE_DIR/.auto-update" 2>/dev/null)" in
+        0|false|no|off) return 1 ;;
+    esac
+    return 0
+}
+
 # 换入新版本之前, 把当前的二进制 / 版本号存成 last-good (供回滚)。
 # 只需要当前运行的二进制: 运行方式已统一为 native, 没有别的副本要同步。
 backup_last_good() {
@@ -1701,7 +1728,8 @@ write_wrapper() {
 #   opencode --rollback         回滚到上一版 (last-good)
 #
 # Env:
-#   OPENCODE_NO_AUTO_UPDATE=1   启动时不检查更新 (含安装脚本更新提示)
+#   OPENCODE_NO_AUTO_UPDATE=1   启动时不检查更新 (含安装脚本更新提示); 未设置时读取
+#                               安装时的选择 (~/.local/opencode/.auto-update), 默认开启
 #   OPENCODE_UPDATE_CHECK_INTERVAL
 #                               启动检查的最小间隔 (秒, 默认 86400 = 24 小时;
 #                               0 = 每次启动都检查)
@@ -2446,6 +2474,19 @@ keep_last_good() {
     return 0
 }
 
+# 是否开启启动时自动检查/更新。优先级:
+#   OPENCODE_NO_AUTO_UPDATE 环境变量 > 安装时的选择 ($OPENCODE_DIR/.auto-update) > 默认开启。
+auto_update_enabled() {
+    case "${OPENCODE_NO_AUTO_UPDATE:-}" in
+        1|true|yes|on) return 1 ;;
+        0|false|no|off) return 0 ;;
+    esac
+    case "$(cat "$OPENCODE_DIR/.auto-update" 2>/dev/null)" in
+        0|false|no|off) return 1 ;;
+    esac
+    return 0
+}
+
 # 换入新版本之前, 把当前的二进制 / 版本号存成 last-good (供回滚)。
 # 只需要当前运行的二进制: 运行方式已统一为 native, 没有别的副本要同步。
 backup_last_good() {
@@ -2601,7 +2642,7 @@ case "${1:-}" in
         sync_resolv_shim
         # 自动更新: 启动前检查最新版本, 但按持久化时间戳节流 (默认 24 小时一次),
         # 避免每次启动都等网络。成功记满 24h, 失败只等 1h 再试。
-        if [ "${OPENCODE_NO_AUTO_UPDATE:-0}" != "1" ] && update_check_due; then
+        if auto_update_enabled && update_check_due; then
             LATEST="$(oc_latest_version 10)" || true
             if [ -n "$LATEST" ]; then
                 mark_update_checked 1
@@ -2842,6 +2883,40 @@ ask_keep_last_good() {
     esac
 }
 
+# 交互安装时问一次是否开启启动自动更新, 结果写入 $AUTO_UPDATE_FILE (不动 shell rc)。
+# 环境变量 OPENCODE_NO_AUTO_UPDATE 已显式指定时不提问, 且始终优先于文件。
+# 默认值跟随上次选择, 第一次安装默认开启。
+ask_auto_update() {
+    [ "${NONINTERACTIVE:-0}" = "1" ] && return 0
+    if [ -n "${OPENCODE_NO_AUTO_UPDATE:-}" ]; then
+        info AUTO_ENV_FOLLOW "$OPENCODE_NO_AUTO_UPDATE"
+        return 0
+    fi
+    local ans="" def="y" hint="[Y/n]"
+    auto_update_enabled || { def="n"; hint="[y/N]"; }
+    mkdir -p "$OPENCODE_DIR" 2>/dev/null || true
+    info AUTO_EXPLAIN
+    printf '%s' "$(msg AUTO_PROMPT "$hint")"
+    { read -r ans </dev/tty; } 2>/dev/null || ans=""
+    [ -n "$ans" ] || ans="$def"
+    case "$ans" in
+        [nN]*)
+            if printf '0\n' >"$AUTO_UPDATE_FILE" 2>/dev/null; then
+                ok AUTO_OFF
+            else
+                warn AUTO_WRITE_FAIL "$AUTO_UPDATE_FILE"
+            fi
+            ;;
+        *)
+            if printf '1\n' >"$AUTO_UPDATE_FILE" 2>/dev/null; then
+                ok AUTO_ON
+            else
+                warn AUTO_WRITE_FAIL "$AUTO_UPDATE_FILE"
+            fi
+            ;;
+    esac
+}
+
 # ---------- 主流程 ----------
 # 交互安装第一步: 选择界面语言 (English / 中文); 默认取配置或 English。
 prompt_language() {
@@ -2921,6 +2996,7 @@ main() {
         [ "$STORAGE_OK" = "1" ] || fail STORAGE_REQUIRED_FAIL
         # 先把交互选择问掉, 再跑耗时的换源/升级
         ask_keep_last_good
+        ask_auto_update
         if ask_switch_mirror; then
             fix_mirror
         fi

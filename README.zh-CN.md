@@ -23,7 +23,7 @@ Termux (Android ARM64) 一键安装**官方** OpenCode CLI **V2**，纯脚本方
 bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/opencode-termux/main/install.sh)
 ```
 
-运行后第一步选择界面语言：输入 `2` 选中文（也可在命令后加 `--lang zh-CN` 直接指定并写入持久配置；直接回车沿用已保存语言，首次默认 English）。交互安装还会询问是否保留回滚备份，以及（中文界面）是否自动切换 Termux 软件镜像源：默认 `Y` 自动测速换源，选 `n` 则保持当前镜像源配置并继续升级软件包；English 界面按设计跳过镜像切换。
+运行后第一步选择界面语言：输入 `2` 选中文（也可在命令后加 `--lang zh-CN` 直接指定并写入持久配置；直接回车沿用已保存语言，首次默认 English）。交互安装还会询问是否保留回滚备份、是否开启 opencode 启动时自动更新（默认开启），以及（中文界面）是否自动切换 Termux 软件镜像源：默认 `Y` 自动测速换源，选 `n` 则保持当前镜像源配置并继续升级软件包；English 界面按设计跳过镜像切换。
 
 装完当前会话就能直接用：
 
@@ -197,6 +197,21 @@ bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/o
 | `bash ~/.local/share/dns53/check_dns.sh` | DNS 一键诊断 |
 | `node ~/.local/share/dns53/dnsq.js api.deepseek.com` | 单点解析测试 |
 
+### 自动更新开关
+
+交互安装时会询问是否开启 opencode 启动时自动更新（默认开启），选择写入 `~/.local/opencode/.auto-update`，之后一直沿用。优先级：
+
+1. 环境变量 `OPENCODE_NO_AUTO_UPDATE`（`1` / `true` / `yes` / `on` 关闭，`0` 开启）
+2. 安装时写入的 `.auto-update`
+3. 默认开启
+
+关闭后启动时不再检查更新，也不再提示安装脚本更新；仍可手动执行 `opencode update` 或 `opencode self-update`。之后想重新开启：
+
+```bash
+rm -f ~/.local/opencode/.auto-update   # 恢复默认: 开启
+# 或重跑安装器时选「开启」
+```
+
 ## 国内网络优化（重点）
 
 ### 安装时：镜像怎么选
@@ -217,6 +232,7 @@ bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xkxxs/o
 | `OPENCODE_DOWNLOAD_SOURCE` | `auto` | `auto` / `npm` / `opencode` / `ghproxy` / `github`；`auto` 依次尝试 npm → opencode.ai → gh-proxy（仅中文 profile）→ GitHub |
 | `OPENCODE_DOWNLOAD_MAX_TIME` | `0` | 下载总时长上限（秒）；`0` = 不限，只按 1KB/s × 120s 判断卡死 |
 | `OPENCODE_KEEP_LAST_GOOD` | `1` | 设为 `0` 时不再保留上一版（省 265MB 和写入开销），代价是 `--rollback` 不可用；始终优先于安装时的选择 |
+| `OPENCODE_NO_AUTO_UPDATE` | 未设置 | 设为 `1` 时启动不检查更新（含安装脚本更新提示）；`0` 强制开启；始终优先于安装时的选择 |
 | `OPENCODE_LANG` | 未设置 | `en` 或 `zh-CN`；按优先级覆盖配置/本次运行，安装器与 wrapper 都识别 |
 
 ```bash

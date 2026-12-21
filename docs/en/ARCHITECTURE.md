@@ -266,68 +266,6 @@ opencode-shared                      # TUI connects to it too
 It is a wrapper entry point and **does not start** the service automatically; when the service is not running,
 behavior is the same as plain `opencode`. If Termux is killed by the system, the service exits and must be started again.
 
-### Listening on 0.0.0.0 fails to start
-
-This is an upstream opencode v2.4.6 bug. To let other LAN devices connect, one would naturally set:
-
-```bash
-opencode service set hostname 0.0.0.0
-```
-
-On **opencode v2.4.6 + Termux**, this makes `opencode` hang for ten-odd seconds at startup, then report:
-
-```
-Error: Server process exited with code 1
-Error: Managed service port 49374 on 0.0.0.0 is already in use by another process.
-Configure another port with `opencode service set port <port>` and start the service again.
-    ...
-    [cause]: Error: Failed to start server. Is port 49374 in use?
-```
-
-But nothing else is using 49374. The upstream cause:
-
-1. With `hostname=0.0.0.0`, the service's `/api/info` calls `networkInterfaces()` to enumerate NICs for reachable address URLs.
-2. On Termux/Android, Bun's `getifaddrs` implementation fails with
-   `Error: A system error occurred: getifaddrs returned an error`, so `/api/info` returns 500.
-3. The opencode client treats 500 as service state `failed`, thinks the background service did not start,
-   and launches another `opencode serve --service`.
-4. The first process already bound `0.0.0.0:49374`; the second fails to bind the same port with `EADDRINUSE`,
-   producing the misleading "port in use" error above. The client keeps retrying, so it appears to hang.
-
-Because `/api/info` fails, `opencode service status` also misreports `stopped` under 0.0.0.0; switching back to
-`opencode service unset hostname` (127.0.0.1) avoids interface enumeration and immediately works. Confirm with:
-
-```bash
-opencode service status
-grep -m3 getifaddrs ~/.local/share/opencode/log/opencode.log
-```
-
-**Workaround: use the phone's current LAN IP instead of `0.0.0.0`.** The service listens on that interface and LAN devices can still connect:
-
-```bash
-opencode service stop
-opencode service set hostname 192.168.2.111   # replace with your phone's LAN IP
-opencode
-opencode service status                       # should show http://192.168.2.111:49374
-```
-
-Find the phone IP via `ip addr` or `ifconfig` (the `inet` other than `127.0.0.1`). Re-set it if the IP changes;
-consider a DHCP reservation on your router.
-
-Other workarounds:
-
-```bash
-# 1) Start a standalone service manually (Web UI works directly; /api/info still 500, don't rely on service probing)
-opencode serve --hostname 0.0.0.0 --port 49380
-
-# 2) Keep 127.0.0.1 and forward with socat
-pkg install socat
-socat TCP-LISTEN:49380,fork,reuseaddr TCP:127.0.0.1:49374
-```
-
-> This is an upstream implementation issue, unrelated to this installer's patching. If a future version fixes it,
-> rely on the actual `opencode service status` output.
-
 ### Web project picker: native file dialogs are unsupported on web (v2.6.0, fixed in v2.6.1)
 
 **Fixed in opencode v2.6.1**: upstream PR #72138 (issue #72134) adds `!cfg!(target_arch = "wasm32")` before the
@@ -356,8 +294,7 @@ modern-browser `opencode.localhost`), makes `pick_settling()` use the in-app `Di
 
 If you must stay on v2.6.0, temporary workarounds:
 
-1. Run `opencode service set hostname <phone LAN IP>` and open `http://<IP>:49374`; do not use `0.0.0.0`
-   (see the previous section).
+1. Run `opencode service set hostname <phone LAN IP>` and open `http://<IP>:49374`.
 2. If you insist on `ssh -L 49374:127.0.0.1:49374`, replace `127.0.0.1` in the pairing link with another hostname
    that resolves to `127.0.0.1` before opening (the auth token is stored per origin in the browser; switching
    hostnames requires pairing again once).
@@ -395,8 +332,6 @@ For peace of mind before upgrading: `cp ~/.local/share/opencode/opencode.db ~/op
 - **Disk usage**: keeps the current version and previous version (~530MB total; ~265MB without rollback backup).
 - **Shared storage dependency**: the DNS approach requires a writable `/sdcard`; storage permission is a hard
   prerequisite, and installation/startup is refused without it.
-- **Listening on 0.0.0.0**: opencode v2.4.6 on Termux misreports a port conflict due to `getifaddrs` failure;
-  use a LAN IP instead (see [Background service](#listening-on-0000-fails-to-start)).
 - **Supply chain**: multi-mirror cross-checks catch single-mirror tampering, not all mirrors serving the same
   tampered content; release signing is not implemented.
 - **Upstream changes**: if the official npm package layout, musl linking, or resolv path length changes, the

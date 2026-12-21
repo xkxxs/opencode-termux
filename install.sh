@@ -445,7 +445,7 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 # 安装脚本自身版本: 每次改本脚本时递增, 并同步仓库根目录的 VERSION 文件。
 # wrapper 用它判断"脚本是否有更新" (只提示, 不自动执行, 见下)。
-SCRIPT_VERSION="2026.12.20.4"
+SCRIPT_VERSION="2026.12.21.1"
 OPENCODE_DIR="$HOME_DIR/.local/opencode"
 REAL_BIN="$OPENCODE_DIR/opencode"
 VERSION_FILE="$OPENCODE_DIR/.version"
@@ -831,7 +831,10 @@ npm_dist_meta() {
             regs=("$(npm config get registry 2>/dev/null)" https://registry.npmmirror.com https://registry.npmjs.org)
         fi
         for reg in "${regs[@]}"; do
-            case "$reg" in http://*|https://*) ;; *) continue ;; esac
+            case "$reg" in
+                https://*|http://127.0.0.1*|http://localhost*) ;;
+                *) continue ;;
+            esac
             reg="${reg%/}"
             out="$(curl -fsSL --connect-timeout 8 --max-time 20 "$reg/$scope%2f$name/$ver" 2>/dev/null)" || continue
             tarball="$(printf '%s' "$out" | sed -n 's/.*"tarball":"\([^"]*\)".*/\1/p' | head -1)"
@@ -990,7 +993,7 @@ check_environment() {
         fail ENV_TERMUX_ONLY
     fi
     [ "$(uname -m)" = "aarch64" ] || fail ENV_ARCH_UNSUPPORTED "$(uname -m)"
-    command -v curl >/dev/null || { info ENV_INSTALLING_CURL; pkg_install curl; }
+    command -v curl >/dev/null || { info ENV_INSTALLING_CURL; repair_dpkg; pkg_install curl; }
     info ENV_OK
 }
 
@@ -1139,10 +1142,11 @@ fix_mirror() {
     fi
 
     # 备份用固定文件名: 每次切换都覆盖同一份, 不会越攒越多 (以前带时间戳, 装一次多一个)
+    # 已存在时不再覆盖: 保住用户最初的配置, 而不是上一次自动切换的结果
     local backup="$sources_file.opencode-termux.bak"
-    cp "$sources_file" "$backup"
+    [ -f "$backup" ] || cp "$sources_file" "$backup"
     local old_url
-    old_url="$(grep -oE 'https://[^ ]+' "$sources_file" | head -1)"
+    old_url="$(grep -oE 'https://[^ ]+' "$sources_file" 2>/dev/null | head -1 || true)"
 
     local chosen=0
     for i in "${ranked[@]}"; do
@@ -1336,13 +1340,19 @@ install_musl_libs() {
     idx="$work/APKINDEX.tar.gz"
     alpine_select_mirror "$idx"
 
-    info ALPINE_FETCH_MUSL
-    alpine_fetch_apk "$idx" musl "$work/musl.apk"
-    (cd "$work" && tar xzf musl.apk) || fail ALPINE_MUSL_UNPACK_FAIL
-    [ -f "$work/lib/ld-musl-aarch64.so.1" ] || fail ALPINE_MUSL_CONTENT_BAD
-    cp "$work/lib/ld-musl-aarch64.so.1" "$PREFIX/lib/"
-    chmod +x "$PREFIX/lib/ld-musl-aarch64.so.1"
-    ok ALPINE_MUSL_INSTALLED
+    if [ -x "$INTERP" ]; then
+        # 已有 loader (可能来自 Termux 的 musl 包): 不覆盖系统包管理的文件, 只补运行库
+        ok ALPINE_MUSL_INSTALLED
+    else
+        info ALPINE_FETCH_MUSL
+        alpine_fetch_apk "$idx" musl "$work/musl.apk"
+        (cd "$work" && tar xzf musl.apk) || fail ALPINE_MUSL_UNPACK_FAIL
+        [ -f "$work/lib/ld-musl-aarch64.so.1" ] || fail ALPINE_MUSL_CONTENT_BAD
+        mkdir -p "$PREFIX/lib"
+        cp "$work/lib/ld-musl-aarch64.so.1" "$PREFIX/lib/"
+        chmod +x "$PREFIX/lib/ld-musl-aarch64.so.1"
+        ok ALPINE_MUSL_INSTALLED
+    fi
 
     info ALPINE_FETCH_CPP
     mkdir -p "$RPATH"
@@ -1564,7 +1574,8 @@ install_opencode() {
     # 单引号版本会在函数返回时才求值, 而 RETURN trap 会泄漏到调用方
     # (调用方返回时再次触发), 那时 $work 已出作用域 → set -u 报 unbound variable。
     # shellcheck disable=SC2064  # 必须双引号: 路径要现在就展开 (原因见上方注释)
-    trap "rm -rf '$work'" RETURN
+    # 同时挂 EXIT: 失败路径用 fail/exit 退出时 RETURN trap 不会执行, 会残留上百 MB 的临时文件
+    trap "rm -rf '$work'" RETURN EXIT
     info OC_DOWNLOADING "$version"
     if ! download_opencode_pkg "$version" "$work/cli.tgz"; then
         # API 有时先于 npm 发布版本号 (例如 2.1.2 尚未上传), 此时保留现有版本
@@ -1614,7 +1625,7 @@ ensure_path_rc() {
     fi
     for rc in "${rcs[@]}"; do
         [ -e "$rc" ] || : > "$rc"
-        if ! grep -q '\.local/bin' "$rc" 2>/dev/null; then
+        if ! grep -qE '^[[:space:]]*(export[[:space:]]+)?PATH=.*\.local/bin' "$rc" 2>/dev/null; then
             echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$rc"
             # shellcheck disable=SC2088  # 这里的 ~ 是给用户看的字面文本
             info PATH_ADDED "$rc"
@@ -1781,7 +1792,6 @@ UPDATE_CHECK_INTERVAL="${OPENCODE_UPDATE_CHECK_INTERVAL:-86400}"
 case "$UPDATE_CHECK_INTERVAL" in
     ''|*[!0-9]*) UPDATE_CHECK_INTERVAL=86400 ;;
 esac
-INTERP="$PREFIX/lib/ld-musl-aarch64.so.1"
 MUSL_LIBS="$PREFIX/lib/musl"     # native 模式的 LD_LIBRARY_PATH
 # 临时目录的根: 优先 $TMPDIR (Termux 总会设置), 否则 $PREFIX/tmp —— 后者不一定存在,
 # 得先建出来, 否则下面的 mktemp 会失败
@@ -2043,7 +2053,10 @@ npm_dist_meta() {
             regs=("$(npm config get registry 2>/dev/null)" https://registry.npmmirror.com https://registry.npmjs.org)
         fi
         for reg in "${regs[@]}"; do
-            case "$reg" in http://*|https://*) ;; *) continue ;; esac
+            case "$reg" in
+                https://*|http://127.0.0.1*|http://localhost*) ;;
+                *) continue ;;
+            esac
             reg="${reg%/}"
             out="$(curl -fsSL --connect-timeout 8 --max-time 20 "$reg/$scope%2f$name/$ver" 2>/dev/null)" || continue
             tarball="$(printf '%s' "$out" | sed -n 's/.*"tarball":"\([^"]*\)".*/\1/p' | head -1)"
@@ -2186,7 +2199,8 @@ refresh_dns() {
         if [ $(( now - mt )) -lt 300 ]; then return 0; fi
     fi
     if command -v timeout >/dev/null 2>&1; then
-        timeout 8 node "$DNS_BOOT" >/dev/null 2>&1 || true
+        # dumpsys 最长 5s + 探测最长 5s, 8s 可能在写 resolv.conf 前就被杀掉
+        timeout 15 node "$DNS_BOOT" >/dev/null 2>&1 || true
     else
         node "$DNS_BOOT" >/dev/null 2>&1 || true
     fi
@@ -2281,11 +2295,15 @@ update_check_due() {
 # 记录检查时间。$1=1 成功 (记满一个间隔, 默认 24h);
 # $1=0 失败 (1 小时后再试, 避免离线时每次启动都卡, 又不会白等一整天)。
 mark_update_checked() {
-    local ok="${1:-1}" now
+    local ok="${1:-1}" now delay
     now="$(date +%s)"
     mkdir -p "$BIN_DIR" 2>/dev/null || true
     if [ "$ok" = "0" ]; then
-        printf '%s\n' "$(( now - UPDATE_CHECK_INTERVAL + 3600 ))" >"$UPDATE_CHECK_STAMP" 2>/dev/null || true
+        # 失败后 1 小时再试; 配置的间隔本身不足 1 小时 (含 0=每次检查) 时按该间隔重试,
+        # 否则算出的时间戳会落在未来, 被 update_check_due 当成到期而立即重查
+        delay="$UPDATE_CHECK_INTERVAL"
+        [ "$delay" -gt 3600 ] && delay=3600
+        printf '%s\n' "$(( now - UPDATE_CHECK_INTERVAL + delay ))" >"$UPDATE_CHECK_STAMP" 2>/dev/null || true
     else
         printf '%s\n' "$now" >"$UPDATE_CHECK_STAMP" 2>/dev/null || true
     fi
@@ -2300,7 +2318,8 @@ latest_script_version() {
         url="${url/__TS__/$bust}"
         v="$(curl -fsSL --connect-timeout 3 --max-time 4 "$url" 2>/dev/null \
             | head -n1 | tr -d '[:space:]')" || v=""
-        if [ -n "$v" ]; then
+        # 只认数字+点的版本号: 镜像返回网页/垃圾内容时不能让 version_ge 误判成有更新
+        if [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
             printf '%s' "$v"
             return 0
         fi
@@ -2400,9 +2419,11 @@ patch_and_verify() {
     # 只打 interpreter。**不要加 --set-rpath**: patchelf 0.19.2 在加 rpath 时
     # 会写出运行时 SIGSEGV 的坏文件 (退出码却是 0)。运行库改用 LD_LIBRARY_PATH。
     # interpreter 指向私有 loader 副本 (它读 /sdcard/.oc-resolv, 见上)。
-    ensure_musl_loader 2>/dev/null || true
+    # 私有 loader 不可用时直接失败: 退回到系统 loader 能跑但 DNS 必然超时, 会留下
+    # "更新成功却用不了" 的坏状态 (启动分支也会在 loader 缺失时报错退出)。
+    ensure_musl_loader 2>/dev/null || return 1
     local interp="$MUSL_LOADER"
-    [ -f "$interp" ] || interp="$INTERP"
+    [ -f "$interp" ] || return 1
     patchelf --set-interpreter "$interp" "$bin" 2>/dev/null || return 1
 
     # 验证 = 原生直跑, 这才代表真正可用
@@ -2772,7 +2793,12 @@ ask_switch_mirror() {
         return 1
     fi
     printf '%s' "$(msg MIRROR_PROMPT)"
-    { read -r ans </dev/tty; } 2>/dev/null || ans=""
+    if ! { read -r ans </dev/tty; } 2>/dev/null; then
+        # 没有可用终端 (非交互环境 / EOF): 不擅自改 apt 源
+        printf '\n'
+        info MIRROR_DECLINED
+        return 1
+    fi
     case "$ans" in
         [nN]*|否*|不*)
             info MIRROR_DECLINED
@@ -2891,8 +2917,10 @@ main() {
         ensure_storage_permission 0 && STORAGE_OK=1 || true
     else
         ensure_storage_permission && STORAGE_OK=1 || true
+        # 存储权限是硬性前提: 未授权时直接退出, 不再继续换源/升级 (会改 apt 源且耗时)
+        [ "$STORAGE_OK" = "1" ] || fail STORAGE_REQUIRED_FAIL
         # 先把交互选择问掉, 再跑耗时的换源/升级
-        if [ "$STORAGE_OK" = "1" ]; then ask_keep_last_good; fi
+        ask_keep_last_good
         if ask_switch_mirror; then
             fix_mirror
         fi

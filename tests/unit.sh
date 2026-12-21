@@ -525,6 +525,34 @@ rc=0; out="$(bash "$ROOT/install.sh" --lang xx 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"Unsupported language: xx"* ]] \
     && ok "--lang 非法值被拒绝并输出英文提示" || bad "--lang 非法值: rc=$rc out=$out"
 
+# ---------- 回归测试: 本轮审查修复 ----------
+# 远程 VERSION 是垃圾内容 (镜像返回网页等) 时不当作版本号
+out="$(bash -c 'source "$1" >/dev/null 2>&1; curl(){ printf "not-a-version\n"; }; SCRIPT_VERSION_URLS=(https://example.invalid/VERSION); latest_script_version || echo REJECTED' _ "$SB/wrapper.sh")"
+[ "$out" = REJECTED ] && ok "latest_script_version 拒绝非版本号内容" || bad "latest_script_version 垃圾内容: $out"
+
+# 失败退避: INTERVAL < 3600 时不写未来时间戳导致立即重查
+out="$(bash -c 'source "$1" >/dev/null 2>&1; d=$(mktemp -d); BIN_DIR=$d; UPDATE_CHECK_STAMP=$d/.ts; UPDATE_CHECK_INTERVAL=600; mark_update_checked 0; update_check_due && echo DUE || echo WAIT; rm -rf "$d"' _ "$SB/wrapper.sh")"
+[ "$out" = WAIT ] && ok "mark_update_checked 失败退避 (INTERVAL=600) 不会立即重查" || bad "失败退避: $out"
+out="$(bash -c 'source "$1" >/dev/null 2>&1; d=$(mktemp -d); BIN_DIR=$d; UPDATE_CHECK_STAMP=$d/.ts; UPDATE_CHECK_INTERVAL=0; mark_update_checked 0; update_check_due && echo DUE || echo WAIT; rm -rf "$d"' _ "$SB/wrapper.sh")"
+[ "$out" = DUE ] && ok "mark_update_checked 失败退避 (INTERVAL=0) 仍每次检查" || bad "失败退避 INTERVAL=0: $out"
+
+# ensure_path_rc: rc 里仅在注释提到 .local/bin 时仍应写入 PATH
+out="$(bash -c 'source "$1" >/dev/null 2>&1; d=$(mktemp -d); HOME_DIR=$d; SHELL=/bin/bash; printf "# ~/.local/bin note\n" > "$d/.bashrc"; ensure_path_rc >/dev/null 2>&1; grep -c "export PATH=\"\$HOME/.local/bin" "$d/.bashrc"; rm -rf "$d"' _ "$ROOT/install.sh")"
+[ "$out" = 1 ] && ok "ensure_path_rc 忽略注释中的 .local/bin" || bad "ensure_path_rc: $out"
+
+# dns-bootstrap badAnswer 对畸形报文不抛异常且判坏
+out="$(node -e '
+const fs=require("fs");
+const s=fs.readFileSync(process.argv[1],"utf8");
+const a=s.indexOf("function badAnswer");
+const b=s.indexOf("// 对单个服务器实测");
+eval(s.slice(a,b));
+const p=Buffer.alloc(22);
+p.writeUInt16BE(0,2); p.writeUInt16BE(0,4); p.writeUInt16BE(1,6); p[12]=20;
+console.log(badAnswer(p));
+' "$ROOT/dns53/dns-bootstrap.js" 2>/dev/null)"
+[ "$out" = true ] && ok "badAnswer 畸形报文返回坏应答而不崩溃" || bad "badAnswer: $out"
+
 # ---------- 被 source 时不安装 ----------
 # 这两个脚本能走到这里, 说明 source 它们没有触发安装/启动 (否则早就在这里失败了)
 ok "install.sh 与 wrapper 被 source 时只加载函数"

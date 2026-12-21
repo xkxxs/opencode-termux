@@ -10,6 +10,7 @@
 //   node dns-bootstrap.js            # validate once and rewrite resolv.conf (used by wrapper)
 //   node dns-bootstrap.js --daemon   # daemon: re-test/rewrite every 60s
 const dgram = require('dgram');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
@@ -156,7 +157,7 @@ function discoverPhoneDns() {
 function queryDNS(server, host, timeout = TIMEOUT_MS) {
   return new Promise((resolve) => {
     const sock = dgram.createSocket(server.includes(':') ? 'udp6' : 'udp4');
-    const id = Buffer.from([Math.floor(Math.random() * 256), Math.floor(Math.random() * 256)]);
+    const id = crypto.randomBytes(2);
     const q = Buffer.alloc(12 + 2 + host.length + 4);
     id.copy(q, 0);
     q[2] = 0x01; // RD (flags 低字节)
@@ -166,9 +167,16 @@ function queryDNS(server, host, timeout = TIMEOUT_MS) {
     q[off++] = 0; q[off++] = 0; q[off++] = 1; q[off++] = 0; q[off++] = 1; // A IN
     const t0 = Date.now();
     const timer = setTimeout(() => { try { sock.close(); } catch (_) {} resolve({ ok: false, reason: 'timeout', ms: Date.now() - t0 }); }, timeout);
-    sock.on('message', (resp) => {
+    sock.on('message', (resp, rinfo) => {
+      // 只接受来自目标服务器且 ID 匹配的应答 (防错包/伪造包); 不匹配则继续等
+      if (resp.length < 2 || resp[0] !== id[0] || resp[1] !== id[1]) return;
+      if (rinfo && rinfo.port !== 53) return;
+      // IPv4 直接比地址; IPv6 的文本表示可能有多种写法, 只依赖 ID + 端口
+      if (rinfo && !server.includes(':') && rinfo.address !== server) return;
       clearTimeout(timer);
-      resolve({ ok: !badAnswer(resp), ms: Date.now() - t0, raw: resp });
+      let bad = true;
+      try { bad = badAnswer(resp); } catch (_) { bad = true; }
+      resolve({ ok: !bad, ms: Date.now() - t0, raw: resp });
       try { sock.close(); } catch (_) {}
     });
     sock.on('error', () => { clearTimeout(timer); try { sock.close(); } catch (_) {} resolve({ ok: false, reason: 'error', ms: Date.now() - t0 }); });
@@ -178,6 +186,7 @@ function queryDNS(server, host, timeout = TIMEOUT_MS) {
 
 // 应答校验: 返回 true = 应答有问题 (与 dns53 的 isBadResponse 同套标准)
 // 坏应答: 报文过短 / SERVFAIL / rcode=0 无答案 / 查 A 却只回 CNAME 不附地址 (ISP 过滤)
+// 截断或畸形的报文一律按坏应答处理, 不能抛异常 (曾因越界读 RangeError 让进程崩溃)
 function badAnswer(resp) {
   if (resp.length < 12) return true;
   const rcode = resp.readUInt16BE(2) & 0x0f;
@@ -187,21 +196,32 @@ function badAnswer(resp) {
   const an = resp.readUInt16BE(6);
   if (an === 0) return rcode === 0; // NOERROR 无答案 = 被过滤; NXDOMAIN 合法
   let off = 12;
+  // 跳过域名; 越界或超跳数返回 false (视为坏应答)
   const skipName = (p) => {
     let hops = 0;
     while (off < p.length && p[off] !== 0) {
-      if ((p[off] & 0xc0) === 0xc0) { off += 2; return; }
+      if ((p[off] & 0xc0) === 0xc0) {
+        if (off + 2 > p.length) return false;
+        off += 2;
+        return true;
+      }
       off += p[off] + 1;
-      if (++hops > 32) break;
+      if (++hops > 32) return false;
     }
+    if (off >= p.length) return false;
     off++;
+    return true;
   };
-  for (let i = 0; i < qd && off < resp.length; i++) { skipName(resp); off += 4; }
-  for (let i = 0; i < an && off + 10 <= resp.length; i++) {
-    skipName(resp);
+  for (let i = 0; i < qd; i++) {
+    if (!skipName(resp) || off + 4 > resp.length) return true;
+    off += 4;
+  }
+  for (let i = 0; i < an; i++) {
+    if (!skipName(resp) || off + 10 > resp.length) return true;
     const type = resp.readUInt16BE(off);
     const len = resp.readUInt16BE(off + 8);
     off += 10 + len;
+    if (off > resp.length) return true;
     if (type === 1 || type === 28) return false; // 有 A/AAAA 记录
   }
   return true; // 只有 CNAME/NS 等 → 过滤特征
@@ -238,7 +258,11 @@ async function runOnce() {
     : FALLBACK_NS.map((ip) => `nameserver ${ip}`).join('\n') + '\n';
 
   fs.mkdirSync(path.dirname(RESOLV), { recursive: true });
-  fs.writeFileSync(RESOLV, `${comment.join('\n')}\n${T.autoComment(new Date().toISOString())}\n${body}`);
+  const content = `${comment.join('\n')}\n${T.autoComment(new Date().toISOString())}\n${body}`;
+  // 原子替换: 避免写到一半被杀/并发读取时留下空或半截的 resolv.conf
+  const tmp = `${RESOLV}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, content);
+  fs.renameSync(tmp, RESOLV);
   log(T.updated(top.map((r) => r.ip).join(', ')));
 
   return good.length;
